@@ -37,13 +37,27 @@ import { renderMathPlainText } from '@/components/MathFormula';
 import { Button, EmptyState, cn } from '@/components/ui';
 import {
   buildChildrenIndex,
+  computeTaskRollup,
   edgePathForStyle,
   layoutMindmap,
   type LayoutNode,
   type LayoutResult,
 } from '@/domain/layout';
+import {
+  buildMindmapSvg,
+  exportMindmapOpmlFile,
+  exportMindmapPngFile,
+  exportMindmapSvgFile,
+} from '@/lib/mindmapExport';
+import { MindMapOutliner } from './MindMapOutliner';
+import { MindMapPitchModal } from './MindMapPitchModal';
 import { cleanPreviewText } from '@/domain/richdoc';
-import { selectRootViewNode, selectViewCards, selectViewNodes } from '@/domain/selectors';
+import {
+  selectLibraryFolderTree,
+  selectRootViewNode,
+  selectViewCards,
+  selectViewNodes,
+} from '@/domain/selectors';
 import {
   cardLabel,
   mindmapLayoutOf,
@@ -405,9 +419,10 @@ function mindmapToMarkdown(
 export interface MindMapViewProps {
   activeView: WorkspaceView;
   viewActionsSlot?: ReactNode;
+  onRequestRenameView?: () => void;
 }
 
-export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
+export function MindMapView({ activeView, viewActionsSlot, onRequestRenameView }: MindMapViewProps) {
   const { state, actions, view } = useApp();
   const selectedNodeId = view.selectedNodeId;
   const selectedNode = view.selectedNode;
@@ -499,7 +514,35 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
     return counts;
   }, [cardsByNode]);
 
-  // XMind 布局计算（支持六态结构 + 密度 + 全局字号 + 自由分支偏移 + 自动编号）
+  // 导图主从联动：右侧伴随栏已打开时，切换选中节点自动切换关联笔记（无关联则展示空态而非滞留旧笔记）
+  const editorCardIdRef = useRef<string | null>(state.ui.editorCardId);
+  editorCardIdRef.current = state.ui.editorCardId;
+  useEffect(() => {
+    if (state.ui.route.kind !== 'view' || state.ui.route.viewId !== activeView.id) return;
+    const dock = state.ui.desktopRightDock;
+    if (dock !== 'editor' && dock !== 'info' && dock !== 'split') return;
+    if (!selectedNodeId) return;
+    if (!allNodes.some((n) => n.id === selectedNodeId)) return;
+    const entries = cardsByNode.get(selectedNodeId) ?? [];
+    if (entries.length === 0) {
+      actions.syncDockCard(null);
+      return;
+    }
+    if (editorCardIdRef.current && entries.some((entry) => entry.card.id === editorCardIdRef.current)) {
+      return;
+    }
+    actions.syncDockCard(entries[0]!.card.id);
+  }, [
+    actions,
+    activeView.id,
+    allNodes,
+    cardsByNode,
+    selectedNodeId,
+    state.ui.desktopRightDock,
+    state.ui.route,
+  ]);
+
+  // XMind 布局计算（支持八态结构 + 密度 + 全局字号 + 自由分支偏移 + 自由主题 + 自动编号）
   const layout = useMemo(
     () =>
       layoutMindmap(visibleNodes, {
@@ -520,6 +563,15 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
       styleConfig.autoNumbering,
     ],
   );
+
+  const taskRollup = useMemo(() => computeTaskRollup(allNodes), [allNodes]);
+  const [surfaceMode, setSurfaceMode] = useState<'canvas' | 'outliner'>('canvas');
+  const [pitchOpen, setPitchOpen] = useState(false);
+  const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
+  const [noteEditorNodeId, setNoteEditorNodeId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [labelEditorNodeId, setLabelEditorNodeId] = useState<string | null>(null);
+  const [labelDraft, setLabelDraft] = useState('');
 
   const customStyledNodeCount = useMemo(
     () =>
@@ -617,7 +669,14 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [canvasContextMenu, setCanvasContextMenu] = useState<CanvasContextMenuState | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [nodeInsertMenuOpen, setNodeInsertMenuOpen] = useState(false);
+  const [nodeMoreMenuOpen, setNodeMoreMenuOpen] = useState(false);
+  const [movePickerOpen, setMovePickerOpen] = useState(false);
+  const [confirmDeleteView, setConfirmDeleteView] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const nodeBarRef = useRef<HTMLDivElement | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [minimapOpen, setMinimapOpen] = useState(false);
   const pendingRootPinRef = useRef<{ rootId: string; prevX: number; prevY: number } | null>(null);
@@ -657,6 +716,11 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
     setContextMenu(null);
     setCanvasContextMenu(null);
     setMoreMenuOpen(false);
+    setExportMenuOpen(false);
+    setNodeInsertMenuOpen(false);
+    setNodeMoreMenuOpen(false);
+    setMovePickerOpen(false);
+    setConfirmDeleteView(false);
     setShortcutsOpen(false);
     setSearchOpen(false);
     setSearchQuery('');
@@ -1299,7 +1363,30 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
 
       if (event.key === 'Tab' && !meta && !event.altKey) {
         event.preventDefault();
-        createChildAndEdit(activeId);
+        if (event.shiftKey) {
+          actions.outdentViewNode(activeId);
+        } else {
+          createChildAndEdit(activeId);
+        }
+        return;
+      }
+
+      // Alt+Enter：插入父主题（XMind 标准快捷键）
+      if (event.key === 'Enter' && event.altKey && !meta) {
+        event.preventDefault();
+        const created = actions.insertParentViewNode(activeId, '新父主题');
+        if (created) startInlineEdit(created);
+        return;
+      }
+
+      // F6：切换分支下钻专注（XMind 标准快捷键）
+      if (event.key === 'F6') {
+        event.preventDefault();
+        if (effectiveFocusId) setFocusBranchId(null);
+        else {
+          const cur = layoutNodeMap.get(activeId);
+          if (cur && cur.depth > 0 && cur.hasChildren) setFocusBranchId(activeId);
+        }
         return;
       }
 
@@ -1366,14 +1453,15 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
         return;
       }
 
-      if ((event.key === 'Backspace' || event.key === 'Delete') && !meta && !event.altKey) {
+      if ((event.key === 'Backspace' || event.key === 'Delete') && !event.altKey) {
         const node = allNodes.find((n) => n.id === activeId);
-        if (node && node.parentItemId !== null) {
+        if (node && (node.parentItemId !== null || node.isFloating)) {
           event.preventDefault();
           if (effectiveFocusId === activeId) setFocusBranchId(null);
           setAttachmentNodeId(null);
           setContextMenu(null);
-          actions.deleteViewNode(activeId);
+          // Ctrl/⌘+Backspace = 仅删除当前节点并保留全部子级与孙级；Delete/Backspace = 删除整棵分支子树
+          actions.deleteViewNode(activeId, meta ? 'promote-keep' : 'subtree');
         }
         return;
       }
@@ -1427,7 +1515,38 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
 
   // 点击外部关闭右键菜单 / 更多菜单 / 附件浮层（样式面板常驻直到手动关或按 Esc，对照 XMind 格式栏！）
   useEffect(() => {
-    if (!contextMenu && !canvasContextMenu && !moreMenuOpen && !attachmentNodeId && !shortcutsOpen) return;
+    if (surfaceMode !== 'canvas' || editingNodeId) return;
+    const onPaste = (event: ClipboardEvent) => {
+      if (isEditableTarget(event.target)) return;
+      const targetId = selectedNodeId ?? activeRootNode?.id;
+      if (!targetId) return;
+      const pasted = event.clipboardData?.getData('text/plain') ?? '';
+      if (!pasted.trim() || !pasted.includes('\n')) return;
+      event.preventDefault();
+      actions.importMindmapOutline(activeView.id, targetId, pasted);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [actions, activeRootNode?.id, activeView.id, editingNodeId, selectedNodeId, surfaceMode]);
+
+  useEffect(() => {
+    setNodeInsertMenuOpen(false);
+    setNodeMoreMenuOpen(false);
+  }, [selectedNodeId]);
+
+  useEffect(() => {
+    if (
+      !contextMenu &&
+      !canvasContextMenu &&
+      !moreMenuOpen &&
+      !exportMenuOpen &&
+      !nodeInsertMenuOpen &&
+      !nodeMoreMenuOpen &&
+      !attachmentNodeId &&
+      !shortcutsOpen
+    ) {
+      return;
+    }
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (contextMenu && !target?.closest('[data-mindmap-context-menu]')) {
@@ -1438,6 +1557,20 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
       }
       if (moreMenuOpen && moreMenuRef.current && target && !moreMenuRef.current.contains(target)) {
         setMoreMenuOpen(false);
+        setMovePickerOpen(false);
+        setConfirmDeleteView(false);
+      }
+      if (exportMenuOpen && exportMenuRef.current && target && !exportMenuRef.current.contains(target)) {
+        setExportMenuOpen(false);
+      }
+      if (
+        (nodeInsertMenuOpen || nodeMoreMenuOpen) &&
+        nodeBarRef.current &&
+        target &&
+        !nodeBarRef.current.contains(target)
+      ) {
+        setNodeInsertMenuOpen(false);
+        setNodeMoreMenuOpen(false);
       }
       if (shortcutsOpen && !target?.closest('[data-mindmap-shortcuts-dialog]')) {
         setShortcutsOpen(false);
@@ -1455,7 +1588,16 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
     };
     window.addEventListener('pointerdown', handlePointerDown, true);
     return () => window.removeEventListener('pointerdown', handlePointerDown, true);
-  }, [attachmentNodeId, canvasContextMenu, contextMenu, moreMenuOpen, shortcutsOpen]);
+  }, [
+    attachmentNodeId,
+    canvasContextMenu,
+    contextMenu,
+    exportMenuOpen,
+    moreMenuOpen,
+    nodeInsertMenuOpen,
+    nodeMoreMenuOpen,
+    shortcutsOpen,
+  ]);
 
   // -------------------------------------------------------------------------
   // 卡片仓拖放
@@ -1944,14 +2086,27 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
       selectedLayoutNode?.hasChildren,
   );
 
+  if (surfaceMode === 'outliner') {
+    return (
+      <MindMapOutliner
+        activeView={activeView}
+        viewActionsSlot={viewActionsSlot}
+        onSwitchToCanvas={() => setSurfaceMode('canvas')}
+      />
+    );
+  }
+
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       style={{ backgroundColor: canvasSurface.bgHex }}
     >
+      {pitchOpen ? (
+        <MindMapPitchModal activeView={activeView} onClose={() => setPitchOpen(false)} />
+      ) : null}
       <div
         ref={canvasRef}
-        aria-label="导图画布：滚轮平移，Ctrl+滚轮缩放，双击节点编辑，Tab 加子主题，Enter 加同级"
+        aria-label="导图画布：滚轮平移，Ctrl+滚轮缩放，双击空白新建自由主题，双击节点编辑，Tab 加子主题，Enter 加同级"
         className="relative min-h-0 flex-1 cursor-grab touch-none select-none overflow-hidden active:cursor-grabbing"
         style={canvasBgStyle(styleConfig.bgPattern, canvasSurface, camera)}
         onPointerDown={handleCanvasPointerDown}
@@ -1961,7 +2116,12 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
         onDoubleClick={(event) => {
           const target = event.target as HTMLElement;
           if (target.closest('[data-mindmap-node-id], [data-no-pan]')) return;
-          resetView();
+          const rect = canvasRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          const worldX = Math.round((event.clientX - rect.left - camera.x) / camera.scale);
+          const worldY = Math.round((event.clientY - rect.top - camera.y) / camera.scale);
+          const created = actions.addFloatingViewNode(activeView.id, '自由主题', { x: worldX, y: worldY });
+          if (created) startInlineEdit(created);
         }}
         onContextMenu={(event) => {
           const target = event.target as HTMLElement;
@@ -2013,13 +2173,130 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                 transformOrigin: '0 0',
               }}
             >
-              {/* SVG 连线层：支持有机曲线 / 渐细树枝 / 直角折线 / 直线 + 主题/彩虹着色 + 线宽 */}
+              {/* SVG 连线层：主树连线 + 外框 Boundary + 概要 Summary + 跨分支关联 Relationship */}
               <svg
                 className="pointer-events-none absolute inset-0 overflow-visible"
                 width={layout.width}
                 height={layout.height}
                 aria-hidden="true"
               >
+                <defs>
+                  <marker
+                    id="lumir-mm-rel-arrow"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                  >
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48" />
+                  </marker>
+                </defs>
+
+                {/* XMind 外框 Boundaries */}
+                {(activeView.config?.mindmapBoundaries ?? []).map((bnd) => {
+                  const expandedIds = new Set<string>();
+                  for (const nid of bnd.nodeIds) {
+                    for (const sid of collectSubtreeIds(visibleNodes, nid)) expandedIds.add(sid);
+                  }
+                  const rects = [...expandedIds]
+                    .map((id) => layoutNodeMap.get(id))
+                    .filter((n): n is LayoutNode => Boolean(n));
+                  if (rects.length === 0) return null;
+                  const minX = Math.min(...rects.map((r) => r.x)) - 14;
+                  const minY = Math.min(...rects.map((r) => r.y)) - 16;
+                  const maxX = Math.max(...rects.map((r) => r.x + r.width)) + 14;
+                  const maxY = Math.max(...rects.map((r) => r.y + r.height)) + 14;
+                  return (
+                    <g key={bnd.id}>
+                      <rect
+                        x={minX}
+                        y={minY}
+                        width={maxX - minX}
+                        height={maxY - minY}
+                        rx={16}
+                        fill="rgba(2, 132, 199, 0.06)"
+                        stroke="rgba(2, 132, 199, 0.55)"
+                        strokeWidth={1.5}
+                        strokeDasharray="6 4"
+                      />
+                      {bnd.title ? (
+                        <text x={minX + 10} y={minY - 5} fontSize="11" fontWeight="600" fill="#0369a1">
+                          {bnd.title}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+
+                {/* XMind 概要括号 Summaries */}
+                {(activeView.config?.mindmapSummaries ?? []).map((sum) => {
+                  const rects = sum.nodeIds
+                    .map((id) => layoutNodeMap.get(id))
+                    .filter((n): n is LayoutNode => Boolean(n));
+                  if (rects.length === 0) return null;
+                  const maxX = Math.max(...rects.map((r) => r.x + r.width)) + 12;
+                  const minY = Math.min(...rects.map((r) => r.y));
+                  const maxY = Math.max(...rects.map((r) => r.y + r.height));
+                  const midY = (minY + maxY) / 2;
+                  const bracePath = `M ${maxX} ${minY} Q ${maxX + 12} ${minY} ${maxX + 12} ${minY + 10} L ${maxX + 12} ${midY - 8} Q ${maxX + 12} ${midY} ${maxX + 20} ${midY} Q ${maxX + 12} ${midY} ${maxX + 12} ${midY + 8} L ${maxX + 12} ${maxY - 10} Q ${maxX + 12} ${maxY} ${maxX} ${maxY}`;
+                  return (
+                    <g key={sum.id}>
+                      <path d={bracePath} fill="none" stroke="#0284c7" strokeWidth={1.8} />
+                      <rect
+                        x={maxX + 24}
+                        y={midY - 14}
+                        width={Math.max(68, sum.title.length * 13 + 20)}
+                        height={28}
+                        rx={8}
+                        fill={canvasSurface.isDark ? '#1e293b' : '#ffffff'}
+                        stroke="#0284c7"
+                        strokeWidth={1.4}
+                      />
+                      <text
+                        x={maxX + 34}
+                        y={midY + 4}
+                        fontSize="12"
+                        fontWeight="600"
+                        fill={canvasSurface.isDark ? '#f1f5f9' : '#0f172a'}
+                      >
+                        {sum.title}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* XMind 跨分支关联连线 Relationships */}
+                {(activeView.config?.mindmapRelations ?? []).map((rel) => {
+                  const a = layoutNodeMap.get(rel.fromNodeId);
+                  const b = layoutNodeMap.get(rel.toNodeId);
+                  if (!a || !b) return null;
+                  const x1 = a.x + a.width / 2;
+                  const y1 = a.y + a.height / 2;
+                  const x2 = b.x + b.width / 2;
+                  const y2 = b.y + b.height / 2;
+                  const mx = (x1 + x2) / 2;
+                  const my = (y1 + y2) / 2 - 44;
+                  return (
+                    <g key={rel.id}>
+                      <path
+                        d={`M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`}
+                        fill="none"
+                        stroke="#e11d48"
+                        strokeWidth={1.7}
+                        strokeDasharray={rel.dashed === false ? undefined : '5 4'}
+                        markerEnd="url(#lumir-mm-rel-arrow)"
+                      />
+                      {rel.label ? (
+                        <text x={mx} y={my + 2} textAnchor="middle" fontSize="11" fontWeight="600" fill="#e11d48">
+                          {rel.label}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+
                 {layout.edges.map((edge) => {
                   const sep = edge.id.indexOf('->');
                   const fromId = sep >= 0 ? edge.id.slice(0, sep) : '';
@@ -2206,6 +2483,13 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                       onClick={(event) => {
                         event.stopPropagation();
                         if (suppressClickRef.current || isEditing) return;
+                        if (connectingFromId) {
+                          if (connectingFromId !== item.node.id) {
+                            actions.addMindmapRelation(activeView.id, connectingFromId, item.node.id, '关联');
+                          }
+                          setConnectingFromId(null);
+                          return;
+                        }
                         setContextMenu(null);
                         setCanvasContextMenu(null);
                         actions.selectViewNode(item.node.id);
@@ -2277,15 +2561,61 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                       ) : (
                         <>
                           <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                            {item.node.task ? (
+                              <button
+                                type="button"
+                                data-no-pan
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  actions.updateViewNodeExtras(item.node.id, {
+                                    task: item.node.task === 'done' ? 'todo' : 'done',
+                                  });
+                                }}
+                                title={item.node.task === 'done' ? '取消完成' : '标记完成'}
+                                className={cn(
+                                  'grid h-3.5 w-3.5 shrink-0 place-items-center rounded border text-[9px] leading-none',
+                                  item.node.task === 'done'
+                                    ? 'border-jade-600 bg-jade-600 text-white'
+                                    : 'border-current/45 bg-transparent',
+                                )}
+                              >
+                                {item.node.task === 'done' ? '✓' : ''}
+                              </button>
+                            ) : null}
                             {item.node.marker ? renderNodeMarker(item.node.marker) : null}
                             {item.numbering ? (
                               <span className="shrink-0 font-mono text-[10.5px] font-medium opacity-60 tabular-nums">
                                 {item.numbering}
                               </span>
                             ) : null}
-                            <span className="min-w-0 flex-1 truncate">
+                            <span
+                              className={cn(
+                                'min-w-0 flex-1 truncate',
+                                item.node.task === 'done' && 'line-through opacity-60',
+                              )}
+                            >
                               {renderMathPlainText(item.node.title, `mm_${item.node.id}`)}
                             </span>
+                            {(() => {
+                              const roll = taskRollup.get(item.node.id);
+                              if (!roll || roll.total === 0 || !item.hasChildren) return null;
+                              return (
+                                <span
+                                  title={`子任务进度：${roll.done}/${roll.total}`}
+                                  className="shrink-0 rounded-full bg-jade-500/20 px-1 py-0.5 font-mono text-[9.5px] font-semibold text-jade-700"
+                                >
+                                  {roll.done}/{roll.total}
+                                </span>
+                              );
+                            })()}
+                            {item.node.note ? (
+                              <span
+                                title={item.node.note}
+                                className="shrink-0 text-[11px] opacity-80"
+                              >
+                                📝
+                              </span>
+                            ) : null}
                           </div>
                           {count > 0 ? (
                             <button
@@ -2310,10 +2640,12 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                                 setContextMenu(null);
                                 setCanvasContextMenu(null);
                                 setHoverAttach(null);
+                                setAttachmentNodeId(null);
                                 actions.selectViewNode(item.node.id);
-                                setAttachmentNodeId((prev) =>
-                                  prev === item.node.id ? null : item.node.id,
-                                );
+                                const entries = cardsByNode.get(item.node.id) ?? [];
+                                if (entries.length > 0) {
+                                  actions.openEditor(entries[0]!.card.id, 'peek');
+                                }
                               }}
                               className={cn(
                                 'press inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md px-1.5 font-mono text-[11px] font-medium leading-none tabular-nums transition-colors',
@@ -2546,11 +2878,31 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
               ) : null}
             </div>
 
-            {/* 右上角清爽工具栏（XMind 风格：样式二级菜单 + 搜索 + 收起/展开 + 放入卡片 + 缩放 + 更多） */}
+              {/* 右上角统一精简工具栏（6 项：大纲 / 演说 / 样式 / 放入卡片 / 导出▾ / •••） */}
             <div
               data-no-pan
               className="absolute right-2.5 top-2.5 z-20 flex items-center gap-1.5"
             >
+              {/* XMind 双向大纲模式切换 */}
+              <button
+                type="button"
+                title="切换实时双向大纲模式（Outliner）"
+                onClick={() => setSurfaceMode('outliner')}
+                className="press inline-flex h-8 items-center gap-1 rounded-xl border border-line bg-surface/95 px-2.5 text-[12px] font-medium text-ink-700 shadow-card backdrop-blur hover:bg-paper-deep"
+              >
+                <span>大纲</span>
+              </button>
+
+              {/* XMind 演说模式（Pitch Mode） */}
+              <button
+                type="button"
+                title="进入全屏演说模式（Pitch Presentation）"
+                onClick={() => setPitchOpen(true)}
+                className="press inline-flex h-8 items-center gap-1 rounded-xl border border-line bg-surface/95 px-2.5 text-[12px] font-medium text-ink-700 shadow-card backdrop-blur hover:bg-paper-deep"
+              >
+                <span>▶ 演说</span>
+              </button>
+
               {/* XMind 样式二级菜单触发器 */}
               <button
                 type="button"
@@ -2559,6 +2911,7 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                 title="样式：切换结构布局、配色主题、线条与节点样式"
                 onClick={() => {
                   setMoreMenuOpen(false);
+                  setExportMenuOpen(false);
                   setStylePanelOpen((open) => !open);
                 }}
                 className={cn(
@@ -2572,41 +2925,6 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                 <span>样式</span>
               </button>
 
-              {/* 导图内搜索 */}
-              <button
-                type="button"
-                aria-label="在导图内搜索主题"
-                title="搜索主题或附件（Ctrl/⌘ F）"
-                onClick={() => setSearchOpen((open) => !open)}
-                className={cn(
-                  'press flex h-8 w-8 items-center justify-center rounded-xl border shadow-card backdrop-blur transition-colors',
-                  searchOpen
-                    ? 'border-accent-300 bg-accent-50 text-accent-700'
-                    : 'border-line bg-surface/95 text-ink-600 hover:bg-paper-deep',
-                )}
-              >
-                <Icon name="scan" className="h-3.5 w-3.5" />
-              </button>
-
-              {/* 一键展开 / 收起 */}
-              {hasAnyCollapsible ? (
-                <button
-                  type="button"
-                  title={hasAnyCollapsed ? '展开全部分支' : '收起二级及以下分支'}
-                  aria-label={hasAnyCollapsed ? '展开全部分支' : '收起全部分支'}
-                  onClick={() => actions.setAllViewNodesCollapsed(activeView.id, !hasAnyCollapsed)}
-                  className="press inline-flex h-8 items-center gap-1 rounded-xl border border-line bg-surface/95 px-2 text-[11.5px] font-medium text-ink-700 shadow-card backdrop-blur hover:bg-paper-deep"
-                >
-                  <Icon
-                    name={hasAnyCollapsed ? 'chevronDown' : 'chevronUp'}
-                    className="h-3.5 w-3.5 text-ink-500"
-                  />
-                  <span className="hidden min-[900px]:inline">
-                    {hasAnyCollapsed ? '展开' : '收起'}
-                  </span>
-                </button>
-              ) : null}
-
               {/* + 放入卡片 */}
               <button
                 type="button"
@@ -2619,14 +2937,100 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                 <span className="hidden min-[760px]:inline">放入卡片</span>
               </button>
 
-              {/* 画布工具菜单（居中 / 适配全图 / 快捷键），与视图菜单图标区分 */}
+              {/* 统一导出菜单（收编 SVG / PNG / OPML / MD 大纲 / 分享打印） */}
+              <div ref={exportMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="导出导图"
+                  aria-expanded={exportMenuOpen}
+                  title="导出 SVG / PNG / OPML / Markdown 或打印"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setExportMenuOpen((open) => !open);
+                  }}
+                  className={cn(
+                    'press inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[12px] font-medium shadow-card backdrop-blur transition-colors',
+                    exportMenuOpen
+                      ? 'border-accent-300 bg-accent-50 text-accent-700'
+                      : 'border-line bg-surface/95 text-ink-700 hover:bg-paper-deep',
+                  )}
+                >
+                  <Icon name="download" className="h-3.5 w-3.5" />
+                  <span className="hidden min-[820px]:inline">导出</span>
+                  <Icon name="chevronDown" className="h-3 w-3 opacity-60" />
+                </button>
+                {exportMenuOpen ? (
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-[calc(100%+8px)] z-30 w-52 rounded-xl border border-line bg-surface p-1.5 text-[12px] shadow-float"
+                  >
+                    <MenuButton
+                      label="导出矢量 SVG 导图"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        const svg = buildMindmapSvg(layout, styleConfig, {
+                          relations: activeView.config?.mindmapRelations,
+                          summaries: activeView.config?.mindmapSummaries,
+                          boundaries: activeView.config?.mindmapBoundaries,
+                          bgHex: canvasSurface.bgHex,
+                          isDark: canvasSurface.isDark,
+                        });
+                        exportMindmapSvgFile(activeView.title, svg);
+                      }}
+                    />
+                    <MenuButton
+                      label="导出高清 PNG 图片 (2×)"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        const svg = buildMindmapSvg(layout, styleConfig, {
+                          relations: activeView.config?.mindmapRelations,
+                          summaries: activeView.config?.mindmapSummaries,
+                          boundaries: activeView.config?.mindmapBoundaries,
+                          bgHex: canvasSurface.bgHex,
+                          isDark: canvasSurface.isDark,
+                        });
+                        void exportMindmapPngFile(activeView.title, svg);
+                      }}
+                    />
+                    <MenuButton
+                      label="导出 OPML 2.0 大纲 (.opml)"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        exportMindmapOpmlFile(activeView.title, allNodes);
+                      }}
+                    />
+                    <MenuButton
+                      label="复制 Markdown 大纲"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        void handleCopyMarkdownOutline();
+                      }}
+                    />
+                    <div className="my-1 h-px bg-line-soft" />
+                    <MenuButton
+                      label="完整分享 / 打印…"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        actions.openShare({ viewId: activeView.id });
+                      }}
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              {/* 统一 ••• 菜单（合并原画布工具 + 视图管理菜单，告别双菜单图标相邻） */}
               <div ref={moreMenuRef} className="relative">
                 <button
                   type="button"
-                  aria-label="导图画布工具"
-                  title="画布工具（居中 / 适配全图 / 快捷键）"
+                  aria-label="导图与视图菜单"
+                  title="搜索、展折、自由布局、重命名、转换与删除"
                   aria-expanded={moreMenuOpen}
-                  onClick={() => setMoreMenuOpen((open) => !open)}
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    setMovePickerOpen(false);
+                    setConfirmDeleteView(false);
+                    setMoreMenuOpen((open) => !open);
+                  }}
                   className={cn(
                     'press flex h-8 w-8 items-center justify-center rounded-xl border shadow-card backdrop-blur transition-colors',
                     moreMenuOpen
@@ -2634,13 +3038,30 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                       : 'border-line bg-surface/95 text-ink-600 hover:bg-paper-deep',
                   )}
                 >
-                  <Icon name="layers" className="h-3.5 w-3.5" />
+                  <Icon name="more" className="h-4 w-4" />
                 </button>
                 {moreMenuOpen ? (
                   <div
                     role="menu"
-                    className="absolute right-0 top-[calc(100%+8px)] z-30 w-52 rounded-xl border border-line bg-surface p-1.5 text-[12px] shadow-float"
+                    className="absolute right-0 top-[calc(100%+8px)] z-30 w-56 rounded-xl border border-line bg-surface p-1.5 text-[12px] shadow-float"
                   >
+                    <MenuButton
+                      label="导图内搜索"
+                      shortcut="Ctrl F"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setSearchOpen(true);
+                      }}
+                    />
+                    {hasAnyCollapsible ? (
+                      <MenuButton
+                        label={hasAnyCollapsed ? '展开全部分支' : '收起二级及以下分支'}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          actions.setAllViewNodesCollapsed(activeView.id, !hasAnyCollapsed);
+                        }}
+                      />
+                    ) : null}
                     <MenuButton
                       label="居中中心主题"
                       shortcut="Ctrl 1"
@@ -2649,22 +3070,6 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                         centerOnRootAt100();
                       }}
                     />
-                    <MenuButton
-                      label="适配全图"
-                      shortcut="Ctrl 0"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        resetView();
-                      }}
-                    />
-                    <MenuButton
-                      label={minimapOpen ? '隐藏小地图导航' : '显示小地图导航'}
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        setMinimapOpen((open) => !open);
-                      }}
-                    />
-                    <div className="my-1 h-px bg-line-soft" />
                     <MenuButton
                       label={styleConfig.freeBranchLayout ? '关闭分支自由布局' : '开启分支自由布局'}
                       onClick={() => {
@@ -2684,26 +3089,125 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                       />
                     ) : null}
                     <MenuButton
-                      label="复制 Markdown 大纲"
-                      onClick={() => void handleCopyMarkdownOutline()}
-                    />
-                    <div className="my-1 h-px bg-line-soft" />
-                    <MenuButton
                       label="快捷键说明"
                       onClick={() => {
                         setMoreMenuOpen(false);
                         setShortcutsOpen(true);
                       }}
                     />
+
+                    <div className="my-1 h-px bg-line-soft" />
+
+                    {onRequestRenameView ? (
+                      <MenuButton
+                        label="重命名视图"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onRequestRenameView();
+                        }}
+                      />
+                    ) : null}
+                    {(() => {
+                      const folderTree = selectLibraryFolderTree(state.db, activeView.libraryId);
+                      if (folderTree.length === 0) return null;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => setMovePickerOpen((prev) => !prev)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                          >
+                            <span>移至文件夹…</span>
+                            <Icon
+                              name="chevronDown"
+                              className={cn('h-3 w-3 text-ink-400 transition-transform', movePickerOpen && 'rotate-180')}
+                            />
+                          </button>
+                          {movePickerOpen ? (
+                            <div className="my-1 max-h-40 overflow-y-auto rounded-lg border border-line-soft bg-paper/75 p-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMoreMenuOpen(false);
+                                  setMovePickerOpen(false);
+                                  actions.moveViewToFolder(activeView.id, null);
+                                }}
+                                className={cn(
+                                  'flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px]',
+                                  !activeView.folderId
+                                    ? 'bg-accent-50 font-semibold text-accent-700'
+                                    : 'text-ink-600 hover:bg-black/[0.05]',
+                                )}
+                              >
+                                <span>主库根目录</span>
+                              </button>
+                              {folderTree.map((node) => (
+                                <button
+                                  key={node.id}
+                                  type="button"
+                                  style={{ paddingLeft: `${8 + node.depth * 12}px` }}
+                                  onClick={() => {
+                                    setMoreMenuOpen(false);
+                                    setMovePickerOpen(false);
+                                    actions.moveViewToFolder(activeView.id, node.id, activeView.libraryId);
+                                  }}
+                                  className={cn(
+                                    'flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[11.5px]',
+                                    activeView.folderId === node.id
+                                      ? 'bg-accent-50 font-semibold text-accent-700'
+                                      : 'text-ink-600 hover:bg-black/[0.05]',
+                                  )}
+                                >
+                                  <Icon name="folder" className="h-3 w-3 shrink-0 text-ink-400" />
+                                  <span className="truncate">{node.title}</span>
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                        </>
+                      );
+                    })()}
+                    <MenuButton
+                      label="平铺为白板分区"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        actions.flattenMindmapToBoard(activeView.id);
+                      }}
+                    />
+                    <MenuButton
+                      label="AI 编排当前视图"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        actions.openAiSheet({
+                          scope: 'current',
+                          initialPrompt:
+                            '请先查看当前视图结构，再把本库尚未上板的卡片按主题分组/建分支挂载进去，必要时补充关键关系连线。',
+                          autoSend: true,
+                        });
+                      }}
+                    />
+                    <div className="my-1 h-px bg-line-soft" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        if (!confirmDeleteView) {
+                          setConfirmDeleteView(true);
+                          return;
+                        }
+                        setMoreMenuOpen(false);
+                        setConfirmDeleteView(false);
+                        actions.deleteView(activeView.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium text-rose-600 hover:bg-rose-50"
+                    >
+                      <Icon name="trash" className="h-3.5 w-3.5" />
+                      <span>{confirmDeleteView ? '再点一次确认删除' : '删除此视图'}</span>
+                    </button>
                   </div>
                 ) : null}
               </div>
-
-              {viewActionsSlot ? (
-                <div className="inline-flex h-8 items-center rounded-xl border border-line bg-surface/95 px-0.5 shadow-card backdrop-blur">
-                  {viewActionsSlot}
-                </div>
-              ) : null}
             </div>
 
             {/* XMind 格式二级侧栏面板（节点样式 / 画布与全局样式） */}
@@ -2728,10 +3232,21 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
               />
             ) : null}
 
-            {/* 左下角：小地图导航 + 安静统计胶囊 */}
+            {/* 左下角：安静统计胶囊 */}
             <div
               data-no-pan
-              className="absolute bottom-3 left-3 z-20 hidden flex-col items-start gap-2 min-[960px]:flex"
+              className="pointer-events-none absolute bottom-3 left-3 z-20 hidden rounded-lg border border-line-soft bg-surface/85 px-2 py-1 font-mono text-[10.5px] tabular-nums text-ink-500 shadow-xs backdrop-blur min-[960px]:block"
+            >
+              {allNodes.length} 主题 · {viewCards.length} 附件
+            </div>
+
+            {/* 右下角：小地图浮层 + 统一缩放/适配全图/小地图胶囊（与白板 / 图谱 / PDF 完全一致） */}
+            <div
+              data-no-pan
+              className={cn(
+                'absolute right-3 z-20 flex flex-col items-end gap-2',
+                selectedNode && !editingNodeId && !state.ui.cardShelf ? 'bottom-14 min-[960px]:bottom-3' : 'bottom-3',
+              )}
             >
               {minimapOpen && viewport.width > 0 && viewport.height > 0 ? (
                 <MindMapMinimap
@@ -2746,82 +3261,71 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                   }}
                 />
               ) : null}
-              <div className="flex items-center gap-1.5">
-                <div className="pointer-events-none rounded-lg border border-line-soft bg-surface/85 px-2 py-1 font-mono text-[10.5px] tabular-nums text-ink-500 shadow-xs backdrop-blur">
-                  {allNodes.length} 主题 · {viewCards.length} 附件
-                </div>
+              <div
+                className="flex items-center gap-0.5 whitespace-nowrap rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur"
+                aria-label="导图缩放"
+              >
+                <button
+                  type="button"
+                  aria-label="缩小导图"
+                  title="缩小（Ctrl −）"
+                  disabled={camera.scale <= MIN_SCALE}
+                  onClick={() => zoomAtPoint(camera.scale - SCALE_STEP, undefined, undefined, true)}
+                  className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  onClick={centerOnRootAt100}
+                  aria-label="重置缩放至 100%"
+                  title="重置至 100% 并居中主题（Ctrl 1）"
+                  className="press min-w-[2.6rem] rounded-lg px-1 text-center font-mono text-micro tabular-nums text-ink-500 hover:bg-paper-deep hover:text-ink-800"
+                >
+                  {Math.round(camera.scale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  aria-label="放大导图"
+                  title="放大（Ctrl +）"
+                  disabled={camera.scale >= MAX_SCALE}
+                  onClick={() => zoomAtPoint(camera.scale + SCALE_STEP, undefined, undefined, true)}
+                  className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
+                >
+                  +
+                </button>
+                <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="适配全图"
+                  title="重置视角并适配全部主题 (Ctrl 0)"
+                  onClick={resetView}
+                  className="press flex h-7 w-7 items-center justify-center rounded-lg text-ink-600 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="expand" className="h-3.5 w-3.5" />
+                </button>
                 <button
                   type="button"
                   aria-label={minimapOpen ? '收起导图小地图' : '展开导图小地图'}
                   aria-pressed={minimapOpen}
-                  title="导图缩略导航（小地图）"
+                  title={minimapOpen ? '隐藏小地图' : '显示小地图'}
                   onClick={() => setMinimapOpen((open) => !open)}
                   className={cn(
-                    'press rounded-lg border px-2 py-1 text-[10.5px] font-medium shadow-xs backdrop-blur transition-colors',
+                    'press hidden h-7 w-7 items-center justify-center rounded-lg transition-colors min-[760px]:flex',
                     minimapOpen
-                      ? 'border-accent-400 bg-accent-600 text-white'
-                      : 'border-line-soft bg-surface/85 text-ink-500 hover:bg-surface hover:text-ink-800',
+                      ? 'bg-accent-50 text-accent-700'
+                      : 'text-ink-600 hover:bg-paper-deep hover:text-ink-950',
                   )}
                 >
-                  小地图
+                  <Icon name="board" className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* 右下角：统一缩放与适配全图控件（与白板 / 图谱位置一致） */}
-            <div
-              data-no-pan
-              className={cn(
-                'absolute right-3 z-20 flex items-center gap-0.5 whitespace-nowrap rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur',
-                selectedNode && !editingNodeId && !state.ui.cardShelf ? 'bottom-14 min-[960px]:bottom-3' : 'bottom-3',
-              )}
-              aria-label="导图缩放"
-            >
-              <button
-                type="button"
-                aria-label="缩小导图"
-                title="缩小（Ctrl −）"
-                disabled={camera.scale <= MIN_SCALE}
-                onClick={() => zoomAtPoint(camera.scale - SCALE_STEP, undefined, undefined, true)}
-                className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
-              >
-                −
-              </button>
-              <button
-                type="button"
-                onClick={resetView}
-                aria-label="重置导图视图并适配全图"
-                title="适配全图（Ctrl 0 / 双击空白）"
-                className="press min-w-[2.6rem] rounded-lg px-1 text-center font-mono text-micro tabular-nums text-ink-500 hover:bg-paper-deep hover:text-ink-800"
-              >
-                {Math.round(camera.scale * 100)}%
-              </button>
-              <button
-                type="button"
-                aria-label="放大导图"
-                title="放大（Ctrl +）"
-                disabled={camera.scale >= MAX_SCALE}
-                onClick={() => zoomAtPoint(camera.scale + SCALE_STEP, undefined, undefined, true)}
-                className="press flex h-7 w-7 items-center justify-center rounded-lg font-mono text-caption leading-none text-ink-700 hover:bg-paper-deep disabled:pointer-events-none disabled:opacity-30"
-              >
-                +
-              </button>
-              <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
-              <button
-                type="button"
-                aria-label="适配全图"
-                title="重置视角并适配全部主题 (Ctrl 0)"
-                onClick={resetView}
-                className="press flex h-7 w-7 items-center justify-center rounded-lg text-ink-600 hover:bg-paper-deep hover:text-ink-950"
-              >
-                <Icon name="expand" className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* 选中节点底部精简浮动条（色板已收敛进「样式 → 节点样式」，底部更清爽） */}
+            {/* 选中节点底部极简浮动条（收敛为 6 项高频动作 + 插入▾ / ••• 向上浮层） */}
             {selectedNode && !editingNodeId && !state.ui.cardShelf ? (
-              <div data-no-pan className="pointer-events-none absolute inset-x-0 bottom-2.5 z-20 px-2">
-                <div className="no-scrollbar pointer-events-auto mx-auto flex max-w-full touch-pan-x items-center gap-1 overflow-x-auto rounded-2xl border border-line bg-surface/95 px-2 py-1 shadow-float backdrop-blur min-[760px]:w-fit">
+              <div ref={nodeBarRef} data-no-pan className="pointer-events-none absolute inset-x-0 bottom-2.5 z-20 flex flex-col items-center px-2">
+                <div className="pointer-events-auto relative flex w-fit items-center gap-0.5 rounded-2xl border border-line bg-surface/95 px-1.5 py-1 shadow-float backdrop-blur">
                   <ActionPill
                     label="+ 子主题"
                     hint="Tab"
@@ -2847,12 +3351,13 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                       )
                     }
                   />
-                  <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
                   <button
                     type="button"
                     aria-label="打开节点样式设置"
                     title="节点样式（颜色 / 形状 / 文字 / 标记）"
                     onClick={() => {
+                      setNodeInsertMenuOpen(false);
+                      setNodeMoreMenuOpen(false);
                       if (stylePanelOpen && stylePanelTab === 'node') {
                         setStylePanelOpen(false);
                       } else {
@@ -2872,33 +3377,224 @@ export function MindMapView({ activeView, viewActionsSlot }: MindMapViewProps) {
                         selectedNode.color ? NODE_SWATCH_DOT[selectedNode.color] : 'bg-paper',
                       )}
                     />
-                    <span>节点样式</span>
+                    <span>样式</span>
                   </button>
-                  {canFocusSelected ? (
-                    <ActionPill
-                      label="专注分支"
-                      ariaLabel="专注查看当前分支"
+
+                  <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-expanded={nodeInsertMenuOpen}
+                      aria-label="插入任务、关联、概要、外框、备注或标签"
                       onClick={() => {
-                        setAttachmentNodeId(null);
-                        setFocusBranchId(selectedNode.id);
+                        setNodeMoreMenuOpen(false);
+                        setNodeInsertMenuOpen((v) => !v);
                       }}
-                    />
-                  ) : null}
-                  <ActionPill
-                    label="编辑"
-                    hint="F2"
-                    ariaLabel="编辑主题名称"
-                    onClick={() => startInlineEdit(selectedNode.id)}
-                  />
-                  <ActionPill
-                    label="删除"
-                    ariaLabel="删除当前分支"
-                    tone="danger"
-                    disabled={isRootSelected}
-                    disabledHint="中心主题不能删除"
-                    onClick={() => actions.deleteViewNode(selectedNode.id)}
-                  />
+                      className={cn(
+                        'press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium transition-colors',
+                        nodeInsertMenuOpen || connectingFromId === selectedNode.id
+                          ? 'bg-accent-50 text-accent-700'
+                          : 'text-ink-700 hover:bg-paper-deep hover:text-ink-900',
+                      )}
+                    >
+                      <span>{connectingFromId === selectedNode.id ? '选目标…' : '插入'}</span>
+                      <Icon name="chevronDown" className="h-3 w-3 opacity-60" />
+                    </button>
+                    {nodeInsertMenuOpen ? (
+                      <div
+                        role="menu"
+                        className="animate-pop-in absolute bottom-full right-0 z-30 mb-2 w-44 rounded-xl border border-line bg-surface p-1 text-[12px] shadow-float"
+                      >
+                        <MenuButton
+                          label={selectedNode.task ? (selectedNode.task === 'done' ? '☑ 取消任务标记' : '☐ 移除任务勾选框') : '任务勾选框'}
+                          onClick={() => {
+                            setNodeInsertMenuOpen(false);
+                            actions.updateViewNodeExtras(selectedNode.id, {
+                              task: selectedNode.task ? null : 'todo',
+                            });
+                          }}
+                        />
+                        <MenuButton
+                          label={connectingFromId === selectedNode.id ? '取消跨分支关联' : '跨分支关联线'}
+                          onClick={() => {
+                            setNodeInsertMenuOpen(false);
+                            setConnectingFromId((prev) => (prev === selectedNode.id ? null : selectedNode.id));
+                          }}
+                        />
+                        {!isRootSelected ? (
+                          <MenuButton
+                            label="概要括号"
+                            onClick={() => {
+                              setNodeInsertMenuOpen(false);
+                              actions.addMindmapSummary(activeView.id, [selectedNode.id], '核心概要');
+                            }}
+                          />
+                        ) : null}
+                        <MenuButton
+                          label="分支外框"
+                          onClick={() => {
+                            setNodeInsertMenuOpen(false);
+                            actions.addMindmapBoundary(activeView.id, [selectedNode.id], selectedNode.title);
+                          }}
+                        />
+                        <MenuButton
+                          label={selectedNode.note ? '编辑备注' : '添加备注'}
+                          onClick={() => {
+                            setNodeInsertMenuOpen(false);
+                            setNoteEditorNodeId((prev) => (prev === selectedNode.id ? null : selectedNode.id));
+                            setNoteDraft(selectedNode.note ?? '');
+                            setLabelEditorNodeId(null);
+                          }}
+                        />
+                        <MenuButton
+                          label={selectedNode.labels?.length ? `编辑标签 (${selectedNode.labels.length})` : '添加标签'}
+                          onClick={() => {
+                            setNodeInsertMenuOpen(false);
+                            setLabelEditorNodeId((prev) => (prev === selectedNode.id ? null : selectedNode.id));
+                            setLabelDraft((selectedNode.labels ?? []).join(', '));
+                            setNoteEditorNodeId(null);
+                          }}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-expanded={nodeMoreMenuOpen}
+                      aria-label="更多节点操作"
+                      onClick={() => {
+                        setNodeInsertMenuOpen(false);
+                        setNodeMoreMenuOpen((v) => !v);
+                      }}
+                      className={cn(
+                        'press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors',
+                        nodeMoreMenuOpen
+                          ? 'bg-accent-50 text-accent-700'
+                          : 'text-ink-600 hover:bg-paper-deep hover:text-ink-900',
+                      )}
+                    >
+                      <Icon name="more" className="h-3.5 w-3.5" />
+                    </button>
+                    {nodeMoreMenuOpen ? (
+                      <div
+                        role="menu"
+                        className="animate-pop-in absolute bottom-full right-0 z-30 mb-2 w-44 rounded-xl border border-line bg-surface p-1 text-[12px] shadow-float"
+                      >
+                        {canFocusSelected ? (
+                          <MenuButton
+                            label="专注此分支"
+                            shortcut="F6"
+                            onClick={() => {
+                              setNodeMoreMenuOpen(false);
+                              setAttachmentNodeId(null);
+                              setFocusBranchId(selectedNode.id);
+                            }}
+                          />
+                        ) : null}
+                        <MenuButton
+                          label="编辑名称"
+                          shortcut="F2"
+                          onClick={() => {
+                            setNodeMoreMenuOpen(false);
+                            startInlineEdit(selectedNode.id);
+                          }}
+                        />
+                        {!isRootSelected ? (
+                          <MenuButton
+                            label="复制分支"
+                            shortcut="Ctrl D"
+                            onClick={() => {
+                              setNodeMoreMenuOpen(false);
+                              actions.duplicateViewNodeSubtree(selectedNode.id);
+                            }}
+                          />
+                        ) : null}
+                        {!(isRootSelected && !selectedNode.isFloating) ? (
+                          <>
+                            <div className="my-1 h-px bg-line-soft" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setNodeMoreMenuOpen(false);
+                                actions.deleteViewNode(selectedNode.id, 'subtree');
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium text-rose-600 hover:bg-rose-50"
+                            >
+                              <span>删除分支</span>
+                              <kbd className="font-mono text-[10px] opacity-60">Del</kbd>
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
+
+                {/* 内联备注 / 标签微型浮层 */}
+                {noteEditorNodeId === selectedNode.id ? (
+                  <div className="pointer-events-auto mx-auto mt-1.5 flex w-full max-w-md items-center gap-1.5 rounded-xl border border-line bg-surface p-1.5 shadow-float">
+                    <input
+                      autoFocus
+                      value={noteDraft}
+                      onChange={(e) => setNoteDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          actions.updateViewNodeExtras(selectedNode.id, { note: noteDraft.trim() || null });
+                          setNoteEditorNodeId(null);
+                        } else if (e.key === 'Escape') {
+                          setNoteEditorNodeId(null);
+                        }
+                      }}
+                      placeholder="输入该主题的轻备注（回车保存，清空则移除）…"
+                      className="h-7 flex-1 rounded-lg border border-line bg-paper px-2 text-[12px] text-ink-900 outline-none focus:border-accent-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        actions.updateViewNodeExtras(selectedNode.id, { note: noteDraft.trim() || null });
+                        setNoteEditorNodeId(null);
+                      }}
+                      className="h-7 rounded-lg bg-accent-600 px-2.5 text-[11.5px] font-medium text-white"
+                    >
+                      保存
+                    </button>
+                  </div>
+                ) : null}
+                {labelEditorNodeId === selectedNode.id ? (
+                  <div className="pointer-events-auto mx-auto mt-1.5 flex w-full max-w-md items-center gap-1.5 rounded-xl border border-line bg-surface p-1.5 shadow-float">
+                    <input
+                      autoFocus
+                      value={labelDraft}
+                      onChange={(e) => setLabelDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const labels = labelDraft.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                          actions.updateViewNodeExtras(selectedNode.id, { labels: labels.length > 0 ? labels : null });
+                          setLabelEditorNodeId(null);
+                        } else if (e.key === 'Escape') {
+                          setLabelEditorNodeId(null);
+                        }
+                      }}
+                      placeholder="输入标签（逗号分隔，如 重点, Q4, 待验证）…"
+                      className="h-7 flex-1 rounded-lg border border-line bg-paper px-2 text-[12px] text-ink-900 outline-none focus:border-accent-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const labels = labelDraft.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        actions.updateViewNodeExtras(selectedNode.id, { labels: labels.length > 0 ? labels : null });
+                        setLabelEditorNodeId(null);
+                      }}
+                      className="h-7 rounded-lg bg-accent-600 px-2.5 text-[11.5px] font-medium text-white"
+                    >
+                      保存
+                    </button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </>

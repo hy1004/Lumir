@@ -67,7 +67,10 @@ function CardLinkPill({
   const actions = useAppActions();
   const rawTarget = selectCard(db, cardId);
   const target = rawTarget && rawTarget.triageStatus !== 'trashed' ? rawTarget : undefined;
-  const displayTitle = target ? cardLabel(target) : fallbackLabel || '已删除的卡片';
+  const targetTitle = target ? cardLabel(target) : '';
+  const hasCustomAlias =
+    Boolean(target && fallbackLabel.trim() && fallbackLabel.trim() !== cardId && fallbackLabel.trim() !== targetTitle.trim());
+  const displayTitle = target ? (hasCustomAlias ? fallbackLabel.trim() : targetTitle) : fallbackLabel || '已删除的卡片';
 
   const hasPartial = Boolean(blockId?.trim() || anchorLabel?.trim());
   const resolvedScope = normalizeCardRefScope(scope, hasPartial);
@@ -164,17 +167,21 @@ function CardLinkPill({
           e.stopPropagation();
           hidePreview();
           if (target) {
-            actions.openEditor(target.id, e.altKey ? 'peek' : undefined, {
-              preserveMode: !e.altKey,
-              focusBlockId: jumpBlockId,
-            });
+            if (e.metaKey || e.ctrlKey) {
+              actions.openSplitPane('horizontal', { kind: 'doc', cardId: target.id });
+            } else {
+              actions.openEditor(target.id, e.altKey ? 'peek' : undefined, {
+                preserveMode: !e.altKey,
+                focusBlockId: jumpBlockId,
+              });
+            }
           }
         }}
         title={
           target
             ? hasPartial
-              ? `点击跳转到「${displayTitle} › ${displayAnchor}」（Alt+点击侧栏预览）`
-              : `点击打开「${displayTitle}」（Alt+点击侧栏预览）`
+              ? `点击跳转到「${displayTitle} › ${displayAnchor}」（Ctrl/⌘+点击分屏 · Alt+点击侧栏预览）`
+              : `点击打开「${displayTitle}」（Ctrl/⌘+点击分屏 · Alt+点击侧栏预览）`
             : '原卡片已被删除'
         }
         className="inline-flex min-w-0 items-center gap-1 text-left"

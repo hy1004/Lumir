@@ -20,6 +20,9 @@ import { docHasContent, isRichDoc, listTableBlocks } from './richdoc';
 import {
   BOARD_CARD_MAX_WIDTH,
   BOARD_CARD_MIN_WIDTH,
+  BOARD_EDGE_ARROWS,
+  BOARD_EDGE_STYLES,
+  CARD_PROPERTY_TYPES,
   MINDMAP_BG_COLORS,
   MINDMAP_BG_PATTERNS,
   MINDMAP_DENSITIES,
@@ -124,13 +127,13 @@ function checkViewItemBase(item: { id: string; viewId: string; sortOrder: string
   return errors;
 }
 
-/** 导图节点树：同视图父子、单根、无环、兄弟排序键唯一。 */
+/** 导图节点树：同视图父子、单中心根（允许自由主题 isFloating 根）、无环、兄弟排序键唯一。 */
 function checkMindmapNodes(view: WorkspaceView, nodes: readonly ViewNodeItem[]): string[] {
   const errors: string[] = [];
   const nodeIds = new Set(nodes.map((node) => node.id));
-  const roots = nodes.filter((node) => !node.parentItemId);
-  if (roots.length !== 1) {
-    errors.push(`导图 ${view.id}：根分支应有且只有 1 个，实际 ${roots.length} 个`);
+  const centralRoots = nodes.filter((node) => !node.parentItemId && !node.isFloating);
+  if (centralRoots.length !== 1) {
+    errors.push(`导图 ${view.id}：根分支应有且只有 1 个，实际 ${centralRoots.length} 个`);
   }
   const parentOf = new Map<string, string | null>();
   for (const node of nodes) {
@@ -146,6 +149,31 @@ function checkMindmapNodes(view: WorkspaceView, nodes: readonly ViewNodeItem[]):
     }
     if (node.marker !== undefined && !NODE_MARKERS.includes(node.marker)) {
       errors.push(`导图分支 ${node.id}：标记非法 '${String(node.marker)}'`);
+    }
+    if (node.markers !== undefined) {
+      if (!Array.isArray(node.markers) || node.markers.some((m) => !NODE_MARKERS.includes(m))) {
+        errors.push(`导图分支 ${node.id}：多标记列表非法`);
+      }
+    }
+    if (node.task !== undefined && node.task !== 'todo' && node.task !== 'done') {
+      errors.push(`导图分支 ${node.id}：任务态非法 '${String(node.task)}'`);
+    }
+    if (node.structure !== undefined && !MINDMAP_LAYOUT_MODES.includes(node.structure)) {
+      errors.push(`导图分支 ${node.id}：混合结构非法 '${String(node.structure)}'`);
+    }
+    if (node.isFloating && node.parentItemId !== null) {
+      errors.push(`导图分支 ${node.id}：自由主题 parentItemId 必须为 null`);
+    }
+    if (node.floatingPos !== undefined) {
+      if (
+        !node.isFloating ||
+        !node.floatingPos ||
+        typeof node.floatingPos !== 'object' ||
+        !Number.isFinite(node.floatingPos.x) ||
+        !Number.isFinite(node.floatingPos.y)
+      ) {
+        errors.push(`导图分支 ${node.id}：自由主题坐标非法`);
+      }
     }
     if (node.freeOffset !== undefined) {
       if (
@@ -307,6 +335,15 @@ function checkBoardEdges(view: WorkspaceView, cardItemIds: ReadonlySet<string>):
         errors.push(`${label} 关系词超过 ${EDGE_LABEL_MAX_LENGTH} 字`);
       }
     }
+    if (edge.style !== undefined && !BOARD_EDGE_STYLES.includes(edge.style)) {
+      errors.push(`${label} 线型非法 '${String(edge.style)}'`);
+    }
+    if (edge.arrow !== undefined && !BOARD_EDGE_ARROWS.includes(edge.arrow)) {
+      errors.push(`${label} 箭头方向非法 '${String(edge.arrow)}'`);
+    }
+    if (edge.color !== undefined && !SECTION_COLORS.includes(edge.color)) {
+      errors.push(`${label} 颜色非法 '${String(edge.color)}'`);
+    }
   }
   return errors;
 }
@@ -384,6 +421,18 @@ export function checkInvariants(db: CrystalDb): string[] {
     if (new Set(folderOrders).size !== folderOrders.length) {
       errors.push(`主库 ${library.id}：文件夹排序键重复`);
     }
+    if (library.propertySchema !== undefined) {
+      const seenKeys = new Set<string>();
+      for (const def of library.propertySchema) {
+        if (!def.key || seenKeys.has(def.key)) {
+          errors.push(`主库 ${library.id}：属性列 key 非法或重复 '${def.key}'`);
+        }
+        seenKeys.add(def.key);
+        if (!CARD_PROPERTY_TYPES.includes(def.type)) {
+          errors.push(`主库 ${library.id}：属性列类型非法 '${String(def.type)}'`);
+        }
+      }
+    }
     folderIdsByLibrary.set(library.id, folderIds);
   }
   {
@@ -427,7 +476,7 @@ export function checkInvariants(db: CrystalDb): string[] {
       errors.push(`视图 ${view.id}：只有看板可以有 columns`);
     }
 
-    // v3.2：看板列元信息（待办列）只允许命中列、只允许 kind='todo'
+    // v3.2+：看板列元信息（待办列 / 列色 / WIP 限额 / 折叠态）只允许命中列
     if (view.viewType === 'kanban') {
       const meta = view.config?.columnMeta;
       if (meta !== undefined) {
@@ -436,6 +485,15 @@ export function checkInvariants(db: CrystalDb): string[] {
           if (!columns.has(key)) errors.push(`看板 ${view.id}：列元信息指向不存在的列 '${key}'`);
           if (value?.kind !== undefined && value.kind !== 'todo') {
             errors.push(`看板 ${view.id}：未知列类型 '${String(value.kind)}'`);
+          }
+          if (value?.color !== undefined && !SECTION_COLORS.includes(value.color)) {
+            errors.push(`看板 ${view.id}：列颜色非法 '${String(value.color)}'`);
+          }
+          if (
+            value?.wipLimit !== undefined &&
+            (!Number.isInteger(value.wipLimit) || value.wipLimit < 1 || value.wipLimit > 99)
+          ) {
+            errors.push(`看板 ${view.id}：WIP 限额非法 '${String(value.wipLimit)}'`);
           }
         }
       }
@@ -596,10 +654,25 @@ export function checkInvariants(db: CrystalDb): string[] {
       }
     }
 
-    // mindmap：节点树 + 卡片挂在节点上
+    // mindmap：节点树 + 卡片挂在节点上 + 跨分支关联/概要/外框校验
     if (view.viewType === 'mindmap') {
       errors.push(...checkMindmapNodes(view, nodes));
       const nodeIds = new Set(nodes.map((node) => node.id));
+      for (const rel of view.config?.mindmapRelations ?? []) {
+        if (!rel.id || !nodeIds.has(rel.fromNodeId) || !nodeIds.has(rel.toNodeId) || rel.fromNodeId === rel.toNodeId) {
+          errors.push(`导图 ${view.id}：关联连线 ${rel.id} 端点非法`);
+        }
+      }
+      for (const summary of view.config?.mindmapSummaries ?? []) {
+        if (!summary.id || !nodeIds.has(summary.parentNodeId) || summary.nodeIds.length === 0 || summary.nodeIds.some((id) => !nodeIds.has(id))) {
+          errors.push(`导图 ${view.id}：概要 ${summary.id} 引用节点非法`);
+        }
+      }
+      for (const boundary of view.config?.mindmapBoundaries ?? []) {
+        if (!boundary.id || boundary.nodeIds.length === 0 || boundary.nodeIds.some((id) => !nodeIds.has(id))) {
+          errors.push(`导图 ${view.id}：外框 ${boundary.id} 引用节点非法`);
+        }
+      }
       for (const item of cards) {
         if (!item.parentItemId) {
           errors.push(`导图卡片项 ${item.id}：缺少所属分支 parentItemId`);

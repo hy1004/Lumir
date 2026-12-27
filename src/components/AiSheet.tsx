@@ -63,8 +63,10 @@ import {
 import {
   AI_THREADS_SYNC_EVENT,
   EDITOR_INSERT_MARKDOWN_EVENT,
+  OPEN_AI_GARDENER_EVENT,
   PDF_JUMP_PAGE_EVENT,
   type EditorInsertMarkdownDetail,
+  type OpenAiGardenerDetail,
   type PdfJumpPageDetail,
 } from '@/app/events';
 import { useApp } from '@/app/store';
@@ -75,6 +77,7 @@ import { selectTagCounts } from '@/domain/selectors';
 import { UNCATEGORIZED_LIB_ID, VIEW_TYPE_LABELS, cardLabel, type AiProviderMode } from '@/domain/types';
 import { writeClipboard } from '@/lib/clipboard';
 import { extractStandaloneDisplayMath, matchDisplayEnvStart, splitMathSegments } from '@/lib/math';
+import { useI18n } from '@/i18n';
 import { Icon, type IconName } from './Icon';
 import { MathFormula } from './MathFormula';
 import { Sheet } from './Sheet';
@@ -504,7 +507,7 @@ function MessageProse({
                 return (
                   <p
                     key={idx}
-                    className="border-l-2 border-accent-300 pl-2.5 text-caption leading-relaxed text-ink-500"
+                    className="min-w-0 border-l-2 border-accent-300 pl-2.5 text-caption leading-relaxed text-ink-500 break-words [overflow-wrap:anywhere]"
                   >
                     {renderInlineNodes(line.slice(2), cardTitleMap, onOpenCard, onClickTag, `q_${bIdx}_${idx}`)}
                   </p>
@@ -512,7 +515,7 @@ function MessageProse({
               }
               if (/^#{1,3}\s+/.test(line)) {
                 return (
-                  <p key={idx} className="pt-0.5 text-body-lg font-semibold text-ink-900">
+                  <p key={idx} className="min-w-0 pt-0.5 text-body-lg font-semibold text-ink-900 break-words [overflow-wrap:anywhere]">
                     {renderInlineNodes(line.replace(/^#{1,3}\s+/, ''), cardTitleMap, onOpenCard, onClickTag, `h_${bIdx}_${idx}`)}
                   </p>
                 );
@@ -521,7 +524,7 @@ function MessageProse({
               if (taskMatch) {
                 const done = taskMatch[1].toLowerCase() === 'x';
                 return (
-                  <div key={idx} className="flex items-start gap-1.5 pl-0.5">
+                  <div key={idx} className="flex min-w-0 items-start gap-1.5 pl-0.5">
                     <span
                       aria-hidden="true"
                       className={cn(
@@ -533,7 +536,7 @@ function MessageProse({
                     >
                       ✓
                     </span>
-                    <p className={cn('min-w-0 flex-1', done && 'text-ink-400 line-through')}>
+                    <p className={cn('min-w-0 flex-1 break-words [overflow-wrap:anywhere]', done && 'text-ink-400 line-through')}>
                       {renderInlineNodes(taskMatch[2], cardTitleMap, onOpenCard, onClickTag, `chk_${bIdx}_${idx}`)}
                     </p>
                   </div>
@@ -541,9 +544,9 @@ function MessageProse({
               }
               if (/^[-*•]\s+/.test(line)) {
                 return (
-                  <div key={idx} className="flex items-start gap-1.5 pl-0.5">
+                  <div key={idx} className="flex min-w-0 items-start gap-1.5 pl-0.5">
                     <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-ink-400" aria-hidden="true" />
-                    <p className="min-w-0 flex-1">
+                    <p className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                       {renderInlineNodes(line.replace(/^[-*•]\s+/, ''), cardTitleMap, onOpenCard, onClickTag, `li_${bIdx}_${idx}`)}
                     </p>
                   </div>
@@ -552,18 +555,18 @@ function MessageProse({
               const ordered = line.match(/^(\d+)[.、]\s+(.*)$/);
               if (ordered) {
                 return (
-                  <div key={idx} className="flex items-start gap-1.5 pl-0.5">
+                  <div key={idx} className="flex min-w-0 items-start gap-1.5 pl-0.5">
                     <span className="shrink-0 font-mono text-caption font-medium text-ink-400">
                       {ordered[1]}.
                     </span>
-                    <p className="min-w-0 flex-1">
+                    <p className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                       {renderInlineNodes(ordered[2], cardTitleMap, onOpenCard, onClickTag, `ol_${bIdx}_${idx}`)}
                     </p>
                   </div>
                 );
               }
               return (
-                <p key={idx} className="whitespace-pre-wrap break-words">
+                <p key={idx} className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   {renderInlineNodes(line, cardTitleMap, onOpenCard, onClickTag, `p_${bIdx}_${idx}`)}
                 </p>
               );
@@ -663,7 +666,7 @@ function ProposalCard({
       ? `+新库「${newLibraryTitle}」`
       : (() => {
           const lib = libMap.get(libraryId);
-          return lib ? `${lib.icon} ${lib.title}` : '未归类';
+          return lib ? `${lib.icon} ${lib.title}` : '收集箱';
         })();
     const lib = !newLibraryTitle ? libMap.get(libraryId) : undefined;
     const folder = folderId ? lib?.folders?.find((f) => f.id === folderId)?.title : null;
@@ -2163,10 +2166,13 @@ export interface AiSheetProps {
   embedded?: boolean;
   /** Lumir 2.0：中央全页独立工作台模式（AGY / Codex 式左历史栏 + 居中对话流，与右栏共享同一会话源） */
   workbench?: boolean;
+  /** 非激活分屏窗格不向顶栏注入 portal */
+  suppressTopbarSlot?: boolean;
 }
 
-export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = {}) {
+export function AiSheet({ embedded = false, workbench = false, suppressTopbarSlot = false }: AiSheetProps = {}) {
   const { state, actions, view } = useApp();
+  const { t } = useI18n();
   const open = embedded || workbench ? true : state.ui.aiSheetOpen;
   const isWide = useIsWideScreen();
 
@@ -2380,7 +2386,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
     }
     if (view.currentVault.id === UNCATEGORIZED_LIB_ID) {
       return [
-        { label: '一键整理未归类卡片', text: '帮我整理未归类收集箱里的卡片，建议各自归入哪个主库和文件夹' },
+        { label: '一键整理收集箱卡片', text: '帮我整理收集箱里的卡片，建议各自归入哪个主库和文件夹' },
         { label: '梳理标签体系并补标签', text: '帮我梳理现有标签体系，合并重复标签并为无标签卡片推荐标签' },
         { label: '聊着记：拆分多条想法', text: '帮我把这段想法拆成几张卡片并分类：\n1. ' },
       ];
@@ -2470,7 +2476,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
           kind: 'card',
           id: card.id,
           label,
-          subtitle: `卡片 · ${libMap.get(card.libraryId)?.title ?? '未归类'}`,
+          subtitle: `卡片 · ${libMap.get(card.libraryId)?.title ?? '收集箱'}`,
         });
         cardAdded += 1;
         if (cardAdded >= 10) break;
@@ -2824,12 +2830,12 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
     if (!last || last.role !== 'assistant' || last.streaming) return [];
     const list: Array<{ label: string; text: string }> = [];
     if (openEditorCard) {
-      list.push({ label: '追加要点到当前文档', text: '把刚才的结论整理成精简要点，提议追加到当前文档末尾' });
-      list.push({ label: '推荐 #标签', text: '为当前这篇卡片推荐合适标签' });
+      list.push({ label: t('追加要点到当前文档', 'Append points to note'), text: t('把刚才的结论整理成精简要点，提议追加到当前文档末尾', 'Summarize those conclusions into concise bullets and propose appending to the end of this note') });
+      list.push({ label: t('推荐 #标签', 'Suggest #tags'), text: t('为当前这篇卡片推荐合适标签', 'Suggest suitable #tags for the current card') });
       return list.slice(0, 3);
     }
     if ((last.retrievedCards?.length ?? 0) >= 2 && !last.proposals?.some((p) => p.kind === 'craft_card')) {
-      list.push({ label: '整理成对比表', text: '把刚才提到的卡片提炼成一张对比表文档' });
+      list.push({ label: t('整理成对比表', 'Comparison Table'), text: t('把刚才提到的卡片提炼成一张对比表文档', 'Turn the mentioned cards into a comparison table note') });
     }
     if (last.proposals?.some((p) => p.kind === 'create_cards')) {
       list.push({ label: '顺手挂载到视图', text: '把刚创建的卡片挂载到当前库合适的视图里' });
@@ -2991,7 +2997,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
 
   const openAiSettings = () => {
     actions.closeAiSheet();
-    actions.openSettings();
+    actions.openSettingsSection('ai');
   };
 
   const startNewChat = () => {
@@ -3200,7 +3206,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
                         ))}
                       </div>
                     ) : null}
-                    <div className="flex max-w-[88%] items-end gap-1">
+                    <div className="flex max-w-[88%] min-w-0 items-end gap-1">
                       {!running ? (
                         <button
                           type="button"
@@ -3212,7 +3218,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
                           <Icon name="edit" className="h-3 w-3" />
                         </button>
                       ) : null}
-                      <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-ink-900 px-3.5 py-2.5 text-body leading-relaxed text-white shadow-hairline [overflow-wrap:anywhere]">
+                      <div className="min-w-0 max-w-full whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-ink-900 px-3.5 py-2.5 text-body leading-relaxed text-white shadow-hairline [overflow-wrap:anywhere]">
                         {msg.content}
                       </div>
                     </div>
@@ -3290,7 +3296,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
                   {!msg.streaming && msg.content ? (
                     <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line-soft/70 pt-2">
                       <span className="truncate text-[11px] text-ink-400">
-                        {msg.model && msg.model !== 'local-crystal' ? msg.model : '本地引擎'}
+                        {msg.model && msg.model !== 'local-crystal' ? msg.model : t('本地引擎', 'Local Engine')}
                       </span>
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
@@ -3491,7 +3497,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
         {engineMenuOpen ? (
           <div className="absolute bottom-full left-3 z-20 mb-2 w-64 animate-pop-in rounded-2xl border border-line bg-surface p-1.5 shadow-float">
             <p className="px-2 pb-1 pt-1 text-[11px] font-semibold text-ink-400">切换对话引擎</p>
-            {(['local', 'openai', 'claude', 'deepseek'] as const).map((mode) => {
+            {(['local', 'ollama', 'openai', 'claude', 'deepseek'] as const).map((mode) => {
               const preset = AI_PROVIDER_PRESETS[mode];
               const active = aiSettings.mode === mode;
               const configured = isProviderModeConfigured(aiSettings, mode);
@@ -3756,6 +3762,19 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
           </span>
         ) : null}
       </button>
+      <button
+        type="button"
+        onClick={() =>
+          window.dispatchEvent(
+            new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, { detail: {} }),
+          )
+        }
+        title="AI 知识园丁：体检孤岛卡片、疑似重复、收集箱归库建议与主题 MOC"
+        className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-accent-700"
+      >
+        <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
+        <span>{t('体检', 'Audit')}</span>
+      </button>
       {messages.length > 0 ? (
         <button
           type="button"
@@ -3777,11 +3796,11 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
         <button
           type="button"
           onClick={startNewChat}
-          title="开启新对话"
+          title={t('开启新对话', 'New chat')}
           className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-ink-900"
         >
           <Icon name="plus" className="h-3.5 w-3.5 shrink-0" />
-          <span>新对话</span>
+          <span>{t('新对话', 'New Chat')}</span>
         </button>
       ) : null}
     </div>
@@ -3803,29 +3822,31 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
 
     return (
       <section
-        aria-label="Lumir AI 工作台"
+        aria-label={t('Lumir AI 工作台', 'Lumir AI Workbench')}
         data-ai-workbench="true"
-        className="flex min-h-0 flex-1 overflow-hidden bg-paper"
+        className="@container relative flex min-h-0 flex-1 overflow-hidden bg-paper"
       >
         {/* 顶栏右侧仅保留「收回右栏」形态切换；历史折展、归档、存入笔记收归页内，引擎切换保留在底部输入栏 */}
-        <TopbarSlot>
-          <button
-            type="button"
-            onClick={() => {
-              actions.setAiActiveThreadId(activeThread.id);
-              actions.collapseAiToRightDock();
-            }}
-            title="回到刚才的文档或画布，同时把当前对话无缝缩回右侧伴随栏"
-            className="press inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 transition-colors hover:border-line-strong hover:text-ink-950"
-          >
-            <Icon name="panelRight" className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">收回右栏</span>
-          </button>
-        </TopbarSlot>
+        {!suppressTopbarSlot ? (
+          <TopbarSlot>
+            <button
+              type="button"
+              onClick={() => {
+                actions.setAiActiveThreadId(activeThread.id);
+                actions.collapseAiToRightDock();
+              }}
+              title="回到刚才的文档或画布，同时把当前对话无缝缩回右侧伴随栏"
+              className="press inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 transition-colors hover:border-line-strong hover:text-ink-950"
+            >
+              <Icon name="panelRight" className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">收回右栏</span>
+            </button>
+          </TopbarSlot>
+        ) : null}
 
-        {/* 左内栏：对话历史列表（232px，可折叠） */}
+        {/* 左内栏：对话历史列表（232px，窄窗格自动隐去避免挤压对话流） */}
         {workbenchHistoryOpen ? (
-          <aside className="flex w-[232px] shrink-0 flex-col overflow-hidden border-r border-line bg-paper-deep/55">
+          <aside className="hidden @[640px]:flex w-[224px] shrink-0 flex-col overflow-hidden border-r border-line bg-paper-deep/55">
             <div className="shrink-0 space-y-2 border-b border-line-soft p-2.5">
               <div className="flex items-center gap-1.5">
                 <button
@@ -4016,6 +4037,19 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, { detail: {} }),
+                  )
+                }
+                title="AI 知识园丁：体检孤岛卡片、疑似重复、收集箱归库建议与主题 MOC"
+                className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-accent-700"
+              >
+                <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
+                <span>{t('体检', 'Audit')}</span>
+              </button>
               {messages.length > 0 ? (
                 <button
                   type="button"
@@ -4064,7 +4098,7 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
       >
         <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-line-soft/75 bg-paper px-2.5">
           <span className="min-w-0 truncate text-[12px] font-medium text-ink-500">
-            {activeThread.messages.length > 0 ? activeThread.title : '新对话'}
+            {activeThread.messages.length > 0 ? activeThread.title : t('新对话', 'New Chat')}
           </span>
           <div className="flex shrink-0 items-center gap-1">
             {headerActions}
@@ -4074,11 +4108,11 @@ export function AiSheet({ embedded = false, workbench = false }: AiSheetProps = 
                 actions.setAiActiveThreadId(activeThread.id);
                 actions.openAiWorkbench({ threadId: activeThread.id });
               }}
-              title="在中央主工作区展开完整 AI 工作台（含历史列表与宽幅提案审阅）"
+              title={t('在中央主工作区展开完整 AI 工作台（含历史列表与宽幅提案审阅）', 'Expand full AI Workbench in main pane')}
               className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-accent-700 transition-colors hover:bg-accent-50"
             >
               <Icon name="expand" className="h-3 w-3 shrink-0" />
-              <span>工作台</span>
+              <span>{t('工作台', 'Workbench')}</span>
             </button>
           </div>
         </div>

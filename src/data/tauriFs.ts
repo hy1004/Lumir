@@ -30,10 +30,19 @@ export interface VaultBackupInfo {
   fileName: string;
   sizeBytes: number;
   modifiedAt: number;
-  kind: 'hourly' | 'conflict' | 'pre-pull' | 'other';
+  kind: 'hourly' | 'conflict' | 'pre-pull' | 'external' | 'other';
+}
+
+export interface ExternalDbChange {
+  changed: boolean;
+  diskSha256: string | null;
+  modifiedAt: number;
+  sizeBytes: number;
 }
 
 export type WebDavConflictResolution = 'force_push' | 'force_pull';
+
+export type SyncProvider = 'webdav' | 's3';
 
 export interface WebDavConfig {
   enabled: boolean;
@@ -42,15 +51,98 @@ export interface WebDavConfig {
   password: string;
   remoteDir: string;
   autoSyncMinutes: number;
+  syncOnStartup: boolean;
+  syncOnEdit: boolean;
+  editDebounceSeconds: number;
+  syncOnFocus: boolean;
+  autoMerge: boolean;
+  provider: SyncProvider;
+  s3Endpoint: string;
+  s3Region: string;
+  s3Bucket: string;
+  s3AccessKeyId: string;
+  s3SecretAccessKey: string;
+  s3Prefix: string;
+  s3ForcePathStyle: boolean;
+}
+
+export interface S3Preset {
+  id: string;
+  label: string;
+  endpoint: string;
+  region: string;
+  forcePathStyle: boolean;
+  hint: string;
+}
+
+export const S3_PRESETS: readonly S3Preset[] = [
+  {
+    id: 'r2',
+    label: 'Cloudflare R2',
+    endpoint: 'https://<account-id>.r2.cloudflarestorage.com',
+    region: 'auto',
+    forcePathStyle: true,
+    hint: '免费 10GB + 零流量费；将 <account-id> 替换为你的 Cloudflare 账户 ID，使用 R2 API 令牌的 Access/Secret Key',
+  },
+  {
+    id: 'aliyun-oss',
+    label: '阿里云 OSS',
+    endpoint: 'https://oss-cn-hangzhou.aliyuncs.com',
+    region: 'oss-cn-hangzhou',
+    forcePathStyle: false,
+    hint: '国内直连高速；使用虚拟主机域名模式（已自动关闭 Path-Style），按需修改 Region 与 Endpoint',
+  },
+  {
+    id: 'tencent-cos',
+    label: '腾讯云 COS',
+    endpoint: 'https://cos.ap-shanghai.myqcloud.com',
+    region: 'ap-shanghai',
+    forcePathStyle: false,
+    hint: '国内直连高速；使用虚拟主机域名模式（已自动关闭 Path-Style），按需修改 Region 与 Endpoint',
+  },
+  {
+    id: 'b2',
+    label: 'Backblaze B2',
+    endpoint: 'https://s3.us-west-004.backblazeb2.com',
+    region: 'us-west-004',
+    forcePathStyle: true,
+    hint: '海外低价对象存储，使用 B2 S3 兼容 Endpoint 与 Application Key',
+  },
+  {
+    id: 'minio',
+    label: '自建 MinIO',
+    endpoint: 'http://127.0.0.1:9000',
+    region: 'us-east-1',
+    forcePathStyle: true,
+    hint: '适配自建 MinIO / RustFS / Garage；可通过 deploy/self-hosted-sync/docker-compose.minio.yml 一键启动',
+  },
+];
+
+export function isRemoteSyncConfigured(cfg: Partial<WebDavConfig> | null | undefined): boolean {
+  if (!cfg) return false;
+  if (cfg.provider === 's3') {
+    return Boolean(
+      cfg.s3Endpoint?.trim() &&
+        cfg.s3Bucket?.trim() &&
+        cfg.s3AccessKeyId?.trim() &&
+        cfg.s3SecretAccessKey?.trim(),
+    );
+  }
+  return Boolean(cfg.url?.trim());
+}
+
+export function remoteSyncProviderLabel(cfg: Partial<WebDavConfig> | null | undefined): string {
+  return cfg?.provider === 's3' ? 'S3 对象存储' : 'WebDAV';
 }
 
 export interface WebDavSyncResult {
-  status: 'pushed' | 'pulled' | 'up_to_date' | 'conflict';
+  status: 'pushed' | 'pulled' | 'up_to_date' | 'conflict' | 'needs_merge';
   message: string;
   pulledDb: boolean;
   uploadedFiles: number;
   downloadedFiles: number;
   conflictBackupPath?: string | null;
+  conflictBackupFile?: string | null;
   syncedAt: number;
 }
 
@@ -87,6 +179,12 @@ export const WEBDAV_PRESETS: readonly WebDavPreset[] = [
     hint: '在群晖套件中心启用 WebDAV Server（推荐 HTTPS 5006 端口）',
   },
   {
+    id: 'self-hosted-dufs',
+    label: '自建 dufs',
+    url: 'http://127.0.0.1:5005/',
+    hint: '极简轻量单容器 WebDAV 服务，可通过 deploy/self-hosted-sync/docker-compose.dufs.yml 一键启动',
+  },
+  {
     id: 'custom',
     label: '自定义 WebDAV',
     url: '',
@@ -101,6 +199,19 @@ export const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
   password: '',
   remoteDir: 'LumirVault',
   autoSyncMinutes: 5,
+  syncOnStartup: true,
+  syncOnEdit: true,
+  editDebounceSeconds: 20,
+  syncOnFocus: true,
+  autoMerge: true,
+  provider: 'webdav',
+  s3Endpoint: '',
+  s3Region: 'auto',
+  s3Bucket: '',
+  s3AccessKeyId: '',
+  s3SecretAccessKey: '',
+  s3Prefix: 'LumirVault',
+  s3ForcePathStyle: true,
 };
 
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -168,6 +279,25 @@ export async function listVaultBackups(): Promise<VaultBackupInfo[]> {
 
 export async function readVaultBackup(fileName: string): Promise<string> {
   return tauriInvoke<string>('vault_read_backup', { fileName });
+}
+
+export async function readVaultSyncBase(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<string | null>('vault_read_sync_base');
+}
+
+export async function writeVaultSyncBase(dbJson: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>('vault_write_sync_base', { dbJson });
+}
+
+export async function checkVaultExternalChange(): Promise<ExternalDbChange | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<ExternalDbChange>('vault_check_external_change');
+}
+
+export async function saveVaultExternalBackup(dbJson: string): Promise<string> {
+  return tauriInvoke<string>('vault_save_external_backup', { dbJson });
 }
 
 export async function getWebDavConfig(): Promise<WebDavConfig> {
@@ -523,4 +653,20 @@ export async function syncCurrentDataToIndexedDb(currentDb: CrystalDb): Promise<
   }
 
   return idbRepo;
+}
+
+export interface WebClipFetchResult {
+  url: string;
+  finalUrl: string;
+  status: number;
+  contentType: string;
+  html: string;
+}
+
+/** Tauri 桌面端安全抓取网页 HTML（Rust 后端已拦截内网/回环/元数据 SSRF 与 2 MB 体积限制）。 */
+export async function webClipFetchUrl(url: string): Promise<WebClipFetchResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请使用「粘贴 HTML / 正文」方式剪藏，或在桌面客户端中直接抓网址。');
+  }
+  return tauriInvoke<WebClipFetchResult>('web_clip_fetch_url', { url });
 }

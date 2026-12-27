@@ -104,8 +104,20 @@ describe('自定义卡片模板校验与 JSON 导入导出', () => {
     });
     expect(bad.valid).toBe(false);
     expect(bad.errors.length).toBeGreaterThanOrEqual(5);
+    expect(bad.inputErrors[0]).toContain('无效');
+    expect(bad.inputErrors[2]).toContain('重复');
     expect(bad.outputErrors[0]).toContain('未知公式函数');
     expect(bad.outputErrors[1]).toContain('括号');
+
+    const reservedFormula = validateCustomCardTemplate({
+      title: '保留字测试',
+      formula: {
+        inputs: [{ key: 'a', label: 'A', min: 0, max: 10, step: 1, defaultValue: 2 }],
+        outputs: [{ label: '危险', formula: '__proto__ + constructor' }],
+      },
+    });
+    expect(reservedFormula.valid).toBe(false);
+    expect(reservedFormula.outputErrors[0]).toContain('保留关键字');
   });
 
   it('serializeCardTemplate 与 parseCardTemplateJson 往返无损并拒绝损坏 JSON', () => {

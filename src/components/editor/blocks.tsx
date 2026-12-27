@@ -27,10 +27,30 @@ import type { InkStroke } from '@/domain/types';
 import { cn } from '@/components/ui';
 
 const CALLOUT_TONES = ['amber', 'jade', 'accent', 'rose'] as const;
+const CALLOUT_ICONS = ['highlight', 'info', 'tip', 'check', 'warning', 'danger', 'important'] as const;
 const STATUS_TONES = ['amber', 'jade', 'accent', 'rose', 'neutral'] as const;
 
 type CalloutTone = (typeof CALLOUT_TONES)[number];
+type CalloutIcon = (typeof CALLOUT_ICONS)[number];
 type StatusTone = (typeof STATUS_TONES)[number];
+
+const CALLOUT_PRESETS: ReadonlyArray<{ icon: CalloutIcon; tone: CalloutTone; emoji: string; label: string }> = [
+  { icon: 'info', tone: 'accent', emoji: 'ℹ️', label: '信息 Note' },
+  { icon: 'tip', tone: 'jade', emoji: '💡', label: '提示 Tip' },
+  { icon: 'check', tone: 'jade', emoji: '✅', label: '结论 Success' },
+  { icon: 'important', tone: 'accent', emoji: '📌', label: '重点 Important' },
+  { icon: 'warning', tone: 'amber', emoji: '⚠️', label: '警告 Warning' },
+  { icon: 'danger', tone: 'rose', emoji: '🚨', label: '警示 Caution' },
+];
+
+function calloutEmojiOf(icon: string, tone: string): string {
+  const hit = CALLOUT_PRESETS.find((p) => p.icon === icon);
+  if (hit) return hit.emoji;
+  if (tone === 'jade') return '💡';
+  if (tone === 'accent') return 'ℹ️';
+  if (tone === 'rose') return '🚨';
+  return '✨';
+}
 
 /** 循环顺序：amber → jade → accent → rose →（neutral，仅 status）→ amber。 */
 function nextTone<T extends string>(tones: readonly T[], current: string): T {
@@ -48,33 +68,131 @@ export const CalloutBlock = createReactBlockSpec(
     type: 'callout',
     propSchema: {
       tone: { default: 'amber', values: CALLOUT_TONES },
+      icon: { default: 'highlight', values: CALLOUT_ICONS },
     },
     content: 'inline',
   },
   {
-    render: ({ block, editor, contentRef }) => (
-      <div className="crystal-callout" data-tone={block.props.tone}>
-        <button
-          type="button"
-          className="crystal-callout-icon"
-          aria-label={`高亮块色调：${block.props.tone}，点击切换`}
-          title="点击切换高亮色调"
-          onMouseDown={keepEditorSelection}
-          onClick={() => {
-            editor.updateBlock(block.id, {
-              props: { tone: nextTone(CALLOUT_TONES, block.props.tone) },
-            });
-          }}
-        >
-          <Icon name="highlight" className="h-3.5 w-3.5" strokeWidth={2} />
-        </button>
+    render: ({ block, editor, contentRef }) => {
+      const [pickerOpen, setPickerOpen] = useState(false);
+      const iconVal = block.props.icon || 'highlight';
+      return (
+        <div className="crystal-callout relative" data-tone={block.props.tone}>
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              className="crystal-callout-icon"
+              aria-label={`高亮块预设：${iconVal}，点击切换`}
+              title="点击切换高亮块类型（Notion/GFM 预设）"
+              onMouseDown={keepEditorSelection}
+              onClick={() => setPickerOpen((v) => !v)}
+            >
+              {iconVal === 'highlight' ? (
+                <Icon name="highlight" className="h-3.5 w-3.5" strokeWidth={2} />
+              ) : (
+                <span className="text-[13px] leading-none">{calloutEmojiOf(iconVal, block.props.tone)}</span>
+              )}
+            </button>
+            {pickerOpen ? (
+              <div
+                contentEditable={false}
+                className="absolute left-0 top-full z-40 mt-1 flex items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-popover"
+              >
+                {CALLOUT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.icon}
+                    type="button"
+                    title={preset.label}
+                    onMouseDown={keepEditorSelection}
+                    onClick={() => {
+                      editor.updateBlock(block.id, {
+                        props: { tone: preset.tone, icon: preset.icon },
+                      });
+                      setPickerOpen(false);
+                    }}
+                    className={cn(
+                      'grid h-7 w-7 place-items-center rounded-lg text-[13px] transition hover:bg-paper-deep',
+                      iconVal === preset.icon && 'bg-accent-50 ring-1 ring-accent-500/40',
+                    )}
+                  >
+                    {preset.emoji}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+          <div
+            ref={contentRef}
+            className="crystal-callout-content"
+            data-placeholder="输入高亮内容…"
+          />
+        </div>
+      );
+    },
+  },
+);
+
+/** Notion 级文档内动态目录块（/toc）：自动扫描当前编辑器全部标题并支持一键平滑跳转。 */
+export const TocBlock = createReactBlockSpec(
+  {
+    type: 'toc',
+    propSchema: {},
+    content: 'none',
+  },
+  {
+    render: ({ editor }) => {
+      const headings: Array<{ id: string; level: number; text: string }> = [];
+      const walk = (blocks: readonly unknown[]) => {
+        for (const raw of blocks) {
+          const b = raw as { id?: string; type?: string; props?: { level?: number }; content?: unknown; children?: unknown[] };
+          if (b.type === 'heading' && b.id) {
+            const level = Math.min(6, Math.max(1, Number(b.props?.level) || 1));
+            const parts = Array.isArray(b.content)
+              ? (b.content as Array<{ text?: string }>).map((c) => c.text ?? '').join('')
+              : typeof b.content === 'string'
+                ? b.content
+                : '';
+            const text = parts.trim();
+            if (text) headings.push({ id: b.id, level, text });
+          }
+          if (Array.isArray(b.children) && b.children.length > 0) walk(b.children);
+        }
+      };
+      walk(editor.document as readonly unknown[]);
+      // 跳过作为文档主标题的首个 H1（第 0 块）
+      const bodyHeadings = headings.slice(1);
+      return (
         <div
-          ref={contentRef}
-          className="crystal-callout-content"
-          data-placeholder="输入高亮内容…"
-        />
-      </div>
-    ),
+          contentEditable={false}
+          className="my-2 rounded-xl border border-line bg-paper/75 px-3.5 py-2.5 select-none"
+        >
+          <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+            <Icon name="layers" className="h-3 w-3" />
+            <span>目录 · Table of Contents</span>
+          </div>
+          {bodyHeadings.length === 0 ? (
+            <p className="text-[12px] text-ink-400">添加 H2 / H3 标题后，目录会自动生成</p>
+          ) : (
+            <ul className="space-y-1">
+              {bodyHeadings.map((h) => (
+                <li key={h.id} style={{ paddingLeft: `${Math.max(0, h.level - 2) * 14}px` }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const el = document.querySelector(`[data-id="${CSS.escape(h.id)}"]`);
+                      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="w-full truncate text-left text-[12.5px] text-ink-700 transition hover:text-accent-700"
+                  >
+                    {h.text}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      );
+    },
   },
 );
 

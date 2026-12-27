@@ -85,7 +85,7 @@ export const MODULE_REGISTRY: readonly RegisteredModule[] = [
     workspaceComponent: CustomCardStudioView,
     sidebar: {
       moduleId: 'custom_card_studio',
-      label: '自定义卡片',
+      label: '自定义卡片工坊',
       icon: 'puzzle',
       badge: (db) => {
         const count = db.prefs.customCardTemplates?.length ?? 0;

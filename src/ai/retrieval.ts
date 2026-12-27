@@ -29,6 +29,7 @@ import {
 } from '@/domain/selectors';
 import { getDbIndex } from '@/domain/dbIndex';
 import { searchIndexedCards, tokenizeSearchText } from '@/domain/searchIndex';
+import { hybridSearchCards } from './embeddings';
 
 export type AiScopeKind = 'current' | 'selected' | 'vault' | 'all';
 
@@ -176,6 +177,49 @@ export function searchWorkspaceCards(
     limit,
     allowSubstringFallback: false,
   });
+
+  // 当精确/BM25 命中不足或需要概念语义增强时，融合本地 TF-IDF 概念向量（RRF），保持严格作用域隔离
+  if (hits.length < limit) {
+    const hybrid = hybridSearchCards(db, queryTrimmed, {
+      allowedCardIds,
+      libraryId: options.libraryId ?? null,
+      folderId: options.folderId ?? null,
+      tag: options.tag ?? null,
+      limit,
+    });
+    const seen = new Set(hits.map((h) => h.record.card.id));
+    const merged: RetrievedCardHit[] = hits.map((hit) => {
+      const card = hit.record.card;
+      const lib = idx.librariesById.get(card.libraryId);
+      const folder = lib?.folders?.find((f) => f.id === card.folderId);
+      return {
+        card,
+        score: hit.score,
+        title: hit.record.title,
+        snippet: hit.snippet,
+        libraryTitle: lib?.title ?? '未归类',
+        folderTitle: folder?.title ?? null,
+        tags: hit.record.tags,
+      };
+    });
+    for (const h of hybrid) {
+      if (seen.has(h.card.id)) continue;
+      seen.add(h.card.id);
+      const lib = idx.librariesById.get(h.card.libraryId);
+      const folder = lib?.folders?.find((f) => f.id === h.card.folderId);
+      merged.push({
+        card: h.card,
+        score: h.semanticScore,
+        title: h.title,
+        snippet: h.snippet,
+        libraryTitle: lib?.title ?? '未归类',
+        folderTitle: folder?.title ?? null,
+        tags: selectCardTags(h.card),
+      });
+      if (merged.length >= limit) break;
+    }
+    return merged;
+  }
 
   return hits.map((hit) => {
     const card = hit.record.card;

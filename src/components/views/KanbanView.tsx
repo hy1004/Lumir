@@ -143,6 +143,9 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
 
   const [addingColumn, setAddingColumn] = useState(false);
   const [newColumnTitle, setNewColumnTitle] = useState('');
+  const [filterQuery, setFilterQuery] = useState('');
+  const [filterIncompleteOnly, setFilterIncompleteOnly] = useState(false);
+  const [wipDraft, setWipDraft] = useState('');
 
   // 入场波：activeView.id 变化时重新打开（切视图有入场感），波过了就不再给新挂载的卡片排队。
   // 用 useLayoutEffect 对齐而不是渲染期改状态：重播发生在浏览器绘制前，
@@ -230,9 +233,14 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
   const submitTodo = (columnKey: string) => {
     const title = (todoDrafts[columnKey] ?? '').trim();
     if (!title) return; // 空提交 no-op
-    actions.addKanbanTodo(activeView.id, columnKey, title);
+    const col = columns.find((c) => c.key === columnKey);
+    if (col?.todo) {
+      actions.addKanbanTodo(activeView.id, columnKey, title);
+    } else {
+      actions.addKanbanCard(activeView.id, columnKey, title);
+    }
     setTodoDrafts((previous) => ({ ...previous, [columnKey]: '' }));
-    // 输入框不卸载、不 blur：清空后保持焦点，连续记待办不用重新点
+    // 输入框不卸载、不 blur：清空后保持焦点，连续记卡片不用重新点
   };
 
   const startColumnRename = (columnKey: string) => {
@@ -754,11 +762,35 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
 
   return (
     <div ref={rootRef} className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
-      {/* 方案 A：页内顶部紧凑操作条（列/卡统计 + ＋ 放入卡片 + 导出/••• 视图菜单） */}
+      {/* 方案 A：页内顶部紧凑操作条（列/卡统计 + 快捷筛选 + ＋ 放入卡片 + 导出/••• 视图菜单） */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line-soft bg-paper/85 px-3">
-        <span className="truncate font-mono text-[11px] tabular-nums text-ink-400">
-          {columns.length} 列 · {totalKanbanCards} 张卡片
-        </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-mono text-[11px] tabular-nums text-ink-400">
+            {columns.length} 列 · {totalKanbanCards} 张卡片
+          </span>
+          <input
+            type="text"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder="筛选卡片…"
+            aria-label="筛选看板卡片"
+            className="h-6 w-36 rounded-md border border-line bg-surface px-2 text-[11.5px] text-ink-800 outline-none focus:border-accent-500"
+          />
+          {columns.some((c) => c.todo) ? (
+            <button
+              type="button"
+              onClick={() => setFilterIncompleteOnly((v) => !v)}
+              className={cn(
+                'h-6 rounded-md border px-2 text-[11px] font-medium transition-colors',
+                filterIncompleteOnly
+                  ? 'border-accent-500/40 bg-accent-50 text-accent-700'
+                  : 'border-line bg-surface text-ink-500 hover:text-ink-800',
+              )}
+            >
+              仅未完成
+            </button>
+          ) : null}
+        </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
@@ -844,7 +876,7 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
                 />
               ) : null}
 
-              {/* 列头：标题 / 待办勾选图标 + 数量 + `•••` 列菜单 + 挂载按钮（列头不参与列内滚动） */}
+              {/* 列头：标题 / 列色点 / WIP 限额 / 折叠按钮 / `•••` 列菜单 */}
               <header className="flex shrink-0 items-center justify-between gap-2 px-3 pb-2 pt-3">
                 {renamingColumn === column.key ? (
                   <input
@@ -868,21 +900,59 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
                     className="h-8 min-w-0 flex-1 rounded-lg border border-accent-300 bg-surface px-2 text-body font-semibold text-ink-900 outline-none focus:ring-[3px] focus:ring-accent-500/10"
                   />
                 ) : (
-                  <div className="flex min-w-0 items-center gap-2">
-                    {column.todo ? (
-                      <Icon name="todo" className="h-4 w-4 shrink-0 text-jade-600" aria-hidden="true" />
-                    ) : null}
-                    <h3 className="truncate text-body font-semibold tracking-tight text-ink-900" title={column.key}>
-                      {column.key}
-                    </h3>
-                    {column.todo ? null : (
-                      <span className="shrink-0 font-mono text-micro tabular-nums text-ink-400">
-                        {column.items.length}
-                      </span>
-                    )}
-                  </div>
+                  (() => {
+                    const colMeta = activeView.config?.columnMeta?.[column.key];
+                    const wipLimit = colMeta?.wipLimit;
+                    const overWip = typeof wipLimit === 'number' && column.items.length > wipLimit;
+                    const dotColor =
+                      colMeta?.color === 'indigo'
+                        ? 'bg-accent-500'
+                        : colMeta?.color === 'emerald'
+                          ? 'bg-jade-500'
+                          : colMeta?.color === 'amber'
+                            ? 'bg-amber-500'
+                            : colMeta?.color === 'rose'
+                              ? 'bg-rose-500'
+                              : colMeta?.color === 'slate'
+                                ? 'bg-ink-400'
+                                : '';
+                    return (
+                      <div className="flex min-w-0 items-center gap-2">
+                        {dotColor ? <span className={cn('h-2 w-2 shrink-0 rounded-full', dotColor)} /> : null}
+                        {column.todo ? (
+                          <Icon name="todo" className="h-4 w-4 shrink-0 text-jade-600" aria-hidden="true" />
+                        ) : null}
+                        <h3 className="truncate text-body font-semibold tracking-tight text-ink-900" title={column.key}>
+                          {column.key}
+                        </h3>
+                        <span
+                          className={cn(
+                            'shrink-0 rounded px-1 py-0.5 font-mono text-micro tabular-nums',
+                            overWip ? 'bg-rose-50 font-semibold text-rose-600' : 'text-ink-400',
+                          )}
+                          title={overWip ? `已超出 WIP 上限（${wipLimit}）` : undefined}
+                        >
+                          {typeof wipLimit === 'number' ? `${column.items.length}/${wipLimit}` : column.items.length}
+                        </span>
+                      </div>
+                    );
+                  })()
                 )}
                 <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const collapsed = Boolean(activeView.config?.columnMeta?.[column.key]?.collapsed);
+                      actions.updateKanbanColumnMeta(activeView.id, column.key, { collapsed: !collapsed });
+                    }}
+                    title={activeView.config?.columnMeta?.[column.key]?.collapsed ? '展开列' : '折叠列'}
+                    className="press grid h-7 w-7 place-items-center rounded-full text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-700"
+                  >
+                    <Icon
+                      name={activeView.config?.columnMeta?.[column.key]?.collapsed ? 'chevronRight' : 'chevronDown'}
+                      className="h-3.5 w-3.5"
+                    />
+                  </button>
                   <button
                     type="button"
                     onClick={(event) => toggleColumnMenu(event, column.key)}
@@ -952,7 +1022,15 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
                   </p>
                 ) : null}
 
-                {column.items.map(({ item, card }, cardIndex) => {
+                {column.items
+                  .filter(({ item, card }) => {
+                    if (filterIncompleteOnly && column.todo && typeof item.doneAt === 'number') return false;
+                    const q = filterQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    const text = card.cardType === 'note' ? card.payload.text : card.payload.title;
+                    return text.toLowerCase().includes(q);
+                  })
+                  .map(({ item, card }, cardIndex) => {
                   const lifting = liftedItemId === item.id;
                   const draggingThis = Boolean(dragPreview?.itemIds.includes(item.id));
                   return (
@@ -1009,30 +1087,29 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
                 })}
               </div>
 
-              {/* 列底常驻区：待办列先给一条 `+ 添加待办…` 快速输入，再是「放入卡片」 */}
+              {/* 列底常驻区：所有列均支持快速新建卡片 / 待办，下方是「放入卡片」 */}
+              {!activeView.config?.columnMeta?.[column.key]?.collapsed ? (
               <div className="shrink-0 space-y-1.5 px-2.5 pb-2.5 pt-1">
-                {column.todo ? (
-                  <Input
-                    type="text"
-                    value={todoDrafts[column.key] ?? ''}
-                    data-kanban-todo-input={column.key}
-                    aria-label={`在「${column.key}」列快速添加待办`}
-                    placeholder="+ 添加待办…"
-                    onChange={(event) =>
-                      setTodoDrafts((previous) => ({ ...previous, [column.key]: event.target.value }))
+                <Input
+                  type="text"
+                  value={todoDrafts[column.key] ?? ''}
+                  data-kanban-todo-input={column.key}
+                  aria-label={column.todo ? `在「${column.key}」列快速添加待办` : `在「${column.key}」列快速新建卡片`}
+                  placeholder={column.todo ? '+ 添加待办…' : '+ 快速新建卡片…'}
+                  onChange={(event) =>
+                    setTodoDrafts((previous) => ({ ...previous, [column.key]: event.target.value }))
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      submitTodo(column.key);
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.currentTarget.blur();
                     }
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        submitTodo(column.key);
-                      } else if (event.key === 'Escape') {
-                        event.preventDefault();
-                        event.currentTarget.blur();
-                      }
-                    }}
-                    className="h-9 py-0 text-caption"
-                  />
-                ) : null}
+                  }}
+                  className="h-9 py-0 text-caption"
+                />
                 <button
                   type="button"
                   onClick={() => actions.openCardShelf({ viewId: activeView.id, columnKey: column.key })}
@@ -1043,6 +1120,7 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
                   放入卡片
                 </button>
               </div>
+              ) : null}
             </section>
           );
         })}
@@ -1130,6 +1208,100 @@ export function KanbanView({ activeView, viewActionsSlot }: KanbanViewProps) {
                   {menuColumn.todo ? '取消待办列' : '设为待办列'}
                 </span>
               </button>
+
+              {/* 列排序：左移 / 右移 */}
+              {(() => {
+                const colKeys = columns.map((c) => c.key);
+                const idx = colKeys.indexOf(menuColumn.key);
+                const moveCol = (delta: -1 | 1) => {
+                  const targetIdx = idx + delta;
+                  if (targetIdx < 0 || targetIdx >= colKeys.length) return;
+                  const next = [...colKeys];
+                  const [moved] = next.splice(idx, 1);
+                  next.splice(targetIdx, 0, moved);
+                  actions.reorderViewColumns(activeView.id, next);
+                  setColumnMenu(null);
+                };
+                return (
+                  <div className="flex items-center gap-1 px-1.5 py-1">
+                    <button
+                      type="button"
+                      disabled={idx <= 0}
+                      onClick={() => moveCol(-1)}
+                      className="flex-1 rounded-md border border-line bg-paper px-2 py-1 text-[11.5px] text-ink-700 hover:bg-paper-deep disabled:opacity-40"
+                    >
+                      ← 左移列
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx < 0 || idx >= colKeys.length - 1}
+                      onClick={() => moveCol(1)}
+                      className="flex-1 rounded-md border border-line bg-paper px-2 py-1 text-[11.5px] text-ink-700 hover:bg-paper-deep disabled:opacity-40"
+                    >
+                      右移列 →
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* 列强调色 */}
+              <div className="px-2.5 py-1.5">
+                <p className="mb-1 text-[10.5px] text-ink-400">列头强调色</p>
+                <div className="flex items-center gap-1.5">
+                  {([null, 'indigo', 'emerald', 'amber', 'rose', 'slate'] as const).map((c) => (
+                    <button
+                      key={c ?? 'none'}
+                      type="button"
+                      onClick={() => actions.updateKanbanColumnMeta(activeView.id, menuColumn.key, { color: c })}
+                      className={cn(
+                        'h-5 w-5 rounded-full border transition hover:scale-110',
+                        c === null
+                          ? 'border-line bg-surface text-[10px] text-ink-400'
+                          : c === 'indigo'
+                            ? 'border-accent-500 bg-accent-500'
+                            : c === 'emerald'
+                              ? 'border-jade-500 bg-jade-500'
+                              : c === 'amber'
+                                ? 'border-amber-500 bg-amber-500'
+                                : c === 'rose'
+                                  ? 'border-rose-500 bg-rose-500'
+                                  : 'border-ink-400 bg-ink-400',
+                        (activeView.config?.columnMeta?.[menuColumn.key]?.color ?? null) === c && 'ring-2 ring-accent-500 ring-offset-1',
+                      )}
+                      title={c ?? '无色'}
+                    >
+                      {c === null ? '×' : ''}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* WIP 限额 */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const num = Number(wipDraft.trim());
+                  actions.updateKanbanColumnMeta(activeView.id, menuColumn.key, {
+                    wipLimit: Number.isFinite(num) && num >= 1 ? Math.floor(num) : null,
+                  });
+                  setWipDraft('');
+                  setColumnMenu(null);
+                }}
+                className="flex items-center gap-1 px-2.5 py-1"
+              >
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  value={wipDraft}
+                  onChange={(e) => setWipDraft(e.target.value)}
+                  placeholder={`WIP 限额 (${activeView.config?.columnMeta?.[menuColumn.key]?.wipLimit ?? '无'})`}
+                  className="h-6 min-w-0 flex-1 rounded border border-line bg-paper px-1.5 text-[11px] outline-none focus:border-accent-500"
+                />
+                <button type="submit" className="h-6 rounded bg-ink-950 px-2 text-[11px] text-surface">
+                  设
+                </button>
+              </form>
 
               <div className="my-1 h-px bg-line-soft" />
 

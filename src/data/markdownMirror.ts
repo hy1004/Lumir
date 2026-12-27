@@ -77,13 +77,28 @@ function allocateUniqueRelativePath(basePath: string, usedPaths: Set<string>): s
 
 function renderCardMirrorContent(card: Card, lib: Library | undefined, folderPathLabel: string | null): string {
   const tags = selectCardTags(card);
+  const propLines: string[] = [];
+  if (card.properties) {
+    for (const [k, v] of Object.entries(card.properties)) {
+      if (Array.isArray(v)) {
+        propLines.push(`prop_${yamlEscape(k)}: [${v.map((item) => yamlEscape(item)).join(', ')}]`);
+      } else if (typeof v === 'boolean' || typeof v === 'number') {
+        propLines.push(`prop_${yamlEscape(k)}: ${String(v)}`);
+      } else {
+        propLines.push(`prop_${yamlEscape(k)}: ${yamlEscape(v)}`);
+      }
+    }
+  }
   const frontmatterLines = [
     '---',
     `id: ${yamlEscape(card.id)}`,
     `type: ${card.cardType}`,
     `library: ${yamlEscape(lib?.title || '未归类')}`,
     ...(folderPathLabel ? [`folder: ${yamlEscape(folderPathLabel)}`] : []),
+    ...(card.icon ? [`icon: ${yamlEscape(card.icon)}`] : []),
+    ...(card.aliases && card.aliases.length > 0 ? [`aliases: [${card.aliases.map((a) => yamlEscape(a)).join(', ')}]`] : []),
     ...(tags.length > 0 ? [`tags: [${tags.map((t) => yamlEscape(t)).join(', ')}]`] : []),
+    ...propLines,
     `captured: ${yamlEscape(card.capturedDate)}`,
     `updatedAt: ${new Date(Number.isFinite(card.updatedAt) ? card.updatedAt : Date.now()).toISOString()}`,
     '---',

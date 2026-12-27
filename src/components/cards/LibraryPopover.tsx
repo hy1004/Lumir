@@ -74,7 +74,7 @@ export function LibraryPopover() {
             const isCurrentLib = library.id === card.libraryId;
             const isCurrentRoot = isCurrentLib && !card.folderId;
             const folders = library.isSystem ? [] : selectLibraryFolders(state.db, library.id);
-            const displayTitle = library.isSystem ? '待归库' : library.title;
+            const displayTitle = library.isSystem ? '收集箱' : library.title;
             return (
               <div key={library.id} className="flex flex-col">
                 <button

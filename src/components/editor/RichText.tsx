@@ -20,6 +20,8 @@ import { InkPreview } from '@/components/ink/InkCanvas';
 import { cn } from '@/components/ui';
 import { DEFAULT_INK_HEIGHT, DEFAULT_INK_WIDTH, parseStrokes } from '@/lib/ink';
 import { extractStandaloneDisplayMath, splitMathSegments } from '@/lib/math';
+import { renderMermaidSvg } from '@/lib/mermaidRender';
+import { writeClipboard } from '@/lib/clipboard';
 import { blockPlainText, inlinePlainText, safeImageSrc, safeLinkHref, sectionColorOf } from '@/domain/richdoc';
 import { findHashtagMatches } from '@/domain/selectors';
 import type { RichBlock, RichDoc, RichInline, RichTableContent, RichTextStyles, SectionColor } from '@/domain/types';
@@ -311,15 +313,94 @@ function CodeBlock({ block }: { block: RichBlock }) {
       : Array.isArray(block.content)
         ? inlinePlainText(block.content)
         : '';
+  const isMermaid = language.toLowerCase() === 'mermaid';
+  const [viewMode, setViewMode] = useState<'diagram' | 'code'>(isMermaid ? 'diagram' : 'code');
+  const [wrapped, setWrapped] = useState(false);
+  const [copied, setCopied] = useState(false);
+
   if (!code.trim()) return null;
+
+  const mermaidResult = isMermaid && viewMode === 'diagram' ? renderMermaidSvg(code) : null;
+
+  const handleCopy = () => {
+    void writeClipboard(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  };
+
+  if (isMermaid && mermaidResult?.ok) {
+    return (
+      <div className="my-2 overflow-hidden rounded-xl border border-line bg-surface">
+        <div className="flex items-center justify-between border-b border-line-soft bg-paper-deep/60 px-3 py-1">
+          <span className="font-mono text-micro font-medium uppercase tracking-wide text-accent-700">
+            mermaid · {mermaidResult.diagramType}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('code')}
+              className="rounded px-1.5 py-0.5 text-[11px] text-ink-500 transition hover:bg-paper-deep hover:text-ink-900"
+            >
+              源码
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="rounded px-1.5 py-0.5 text-[11px] text-ink-500 transition hover:bg-paper-deep hover:text-ink-900"
+            >
+              {copied ? '已复制 ✓' : '复制'}
+            </button>
+          </div>
+        </div>
+        <div
+          className="flex justify-center overflow-x-auto p-4"
+          dangerouslySetInnerHTML={{ __html: mermaidResult.svg }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="my-2 overflow-hidden rounded-xl border border-ink-800/60 bg-ink-950">
-      {language ? (
-        <div className="flex items-center justify-between border-b border-white/10 px-3 py-1">
-          <span className="font-mono text-micro uppercase tracking-wide text-white/45">{language}</span>
+      <div className="flex items-center justify-between border-b border-white/10 px-3 py-1">
+        <span className="font-mono text-micro uppercase tracking-wide text-white/50">
+          {language || 'code'}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {isMermaid ? (
+            <button
+              type="button"
+              onClick={() => setViewMode('diagram')}
+              className="rounded px-1.5 py-0.5 text-[11px] text-accent-300 transition hover:bg-white/10"
+            >
+              图表预览
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setWrapped((w) => !w)}
+            className={cn(
+              'rounded px-1.5 py-0.5 text-[11px] transition hover:bg-white/10',
+              wrapped ? 'text-accent-300' : 'text-white/55',
+            )}
+          >
+            {wrapped ? '不换行' : '换行'}
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="rounded px-1.5 py-0.5 text-[11px] text-white/65 transition hover:bg-white/10 hover:text-white"
+          >
+            {copied ? '已复制 ✓' : '复制'}
+          </button>
         </div>
-      ) : null}
-      <pre className="overflow-x-auto px-3 py-2.5 font-mono text-[12px] leading-5 text-white/90">
+      </div>
+      <pre
+        className={cn(
+          'overflow-x-auto px-3 py-2.5 font-mono text-[12px] leading-5 text-white/90',
+          wrapped && 'whitespace-pre-wrap break-words',
+        )}
+      >
         <code>{code}</code>
       </pre>
     </div>
@@ -536,7 +617,7 @@ function ListItem({
 }
 
 function groupKind(type: string): 'ul' | 'ol' | 'check' | null {
-  if (type === 'bulletListItem' || type === 'toggleListItem') return 'ul';
+  if (type === 'bulletListItem') return 'ul';
   if (type === 'numberedListItem') return 'ol';
   if (type === 'checkListItem') return 'check';
   return null;
@@ -612,22 +693,60 @@ function SingleBlock({
         </div>
       );
     }
+    case 'toggleListItem': {
+      return (
+        <details className="my-1.5 rounded-lg border border-line-soft bg-paper/45 px-2.5 py-1.5 open:bg-paper/75">
+          <summary className="cursor-pointer list-item font-medium text-ink-800 marker:text-ink-400">
+            <BlockContent block={block} onTagClick={onTagClick} />
+          </summary>
+          {block.children && block.children.length > 0 ? (
+            <div className="mt-1.5 border-l border-line pl-3">
+              <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
+            </div>
+          ) : null}
+        </details>
+      );
+    }
+    case 'toc': {
+      return (
+        <div className="my-1.5 flex items-center gap-1.5 rounded-lg border border-line bg-paper/65 px-2.5 py-1.5 text-caption text-ink-500">
+          <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
+          <span>文档目录（TOC）</span>
+        </div>
+      );
+    }
     case 'callout': {
       // 高亮块没有 neutral 变体：坏数据 / 缺省一律按 amber 渲染。
       const rawTone = toneOf(block.props?.tone, 'amber');
       const tone = rawTone === 'neutral' ? 'amber' : rawTone;
+      const iconProp = typeof block.props?.icon === 'string' ? block.props.icon : '';
+      const emoji =
+        iconProp === 'info'
+          ? 'ℹ️'
+          : iconProp === 'tip'
+            ? '💡'
+            : iconProp === 'check'
+              ? '✅'
+              : iconProp === 'important'
+                ? '📌'
+                : iconProp === 'warning'
+                  ? '⚠️'
+                  : iconProp === 'danger'
+                    ? '🚨'
+                    : '';
       const hasText =
         (typeof block.content === 'string' ? block.content : Array.isArray(block.content) ? inlinePlainText(block.content) : '').trim()
           .length > 0;
       if (!hasText && (!block.children || block.children.length === 0)) return null;
       return (
-        <div className={cn('my-1.5 rounded-xl border-l-[3px] px-3 py-2 text-ink-800', CALLOUT_TONES[tone])}>
-          <div className="min-w-0 break-words">
+        <div className={cn('my-1.5 flex items-start gap-2 rounded-xl border-l-[3px] px-3 py-2 text-ink-800', CALLOUT_TONES[tone])}>
+          {emoji ? <span className="mt-0.5 shrink-0 text-[13px] leading-none">{emoji}</span> : null}
+          <div className="min-w-0 flex-1 break-words">
             <BlockContent block={block} onTagClick={onTagClick} />
+            {block.children && block.children.length > 0 ? (
+              <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
+            ) : null}
           </div>
-          {block.children && block.children.length > 0 ? (
-            <RichBlocks blocks={block.children} nested editable={editable} onTagClick={onTagClick} />
-          ) : null}
         </div>
       );
     }

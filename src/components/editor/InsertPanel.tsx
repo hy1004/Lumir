@@ -7,6 +7,7 @@
 import type { IconName } from '@/components/Icon';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
+import { useI18n } from '@/i18n';
 import { isModuleEnabled } from '@/domain/modules';
 import type { CustomCardTemplate, Prefs } from '@/domain/types';
 import { getActiveWidgetPresets, type InteractivePresetId } from '@/modules/registry';
@@ -23,27 +24,31 @@ export type InsertAction =
   | 'divider'
   | 'status'
   | 'math'
+  | 'inlineMath'
   | 'code';
 
 interface InsertItem {
   key: InsertAction;
   label: string;
+  labelEn: string;
   hint?: string;
+  hintEn?: string;
   icon: IconName;
 }
 
 export const INSERT_ITEMS: readonly InsertItem[] = [
-  { key: 'image', label: '本地图片', hint: 'PNG / JPG / WebP', icon: 'image' },
-  { key: 'file', label: '文件附件', hint: '≤ 1.5MB', icon: 'attachment' },
-  { key: 'ink', label: '手写画布', hint: '压感墨迹块', icon: 'pen' },
-  { key: 'table', label: '表格', hint: '3 × 3', icon: 'table' },
-  { key: 'callout', label: '高亮块', hint: '提示框', icon: 'highlight' },
-  { key: 'quote', label: '引用块', icon: 'quote' },
-  { key: 'code', label: '代码块', icon: 'code' },
-  { key: 'math', label: '数学公式', hint: 'LaTeX / $$', icon: 'formula' },
-  { key: 'status', label: '状态徽章', icon: 'status' },
-  { key: 'divider', label: '分割线', icon: 'divider' },
-  { key: 'scan', label: '智能整理粘贴', hint: 'Markdown 转块', icon: 'scan' },
+  { key: 'image', label: '本地图片', labelEn: 'Image', hint: 'PNG / JPG / WebP', icon: 'image' },
+  { key: 'file', label: '文件附件', labelEn: 'Attachment', hint: '≤ 1.5MB', icon: 'attachment' },
+  { key: 'ink', label: '手写画布', labelEn: 'Handwriting Canvas', hint: '压感墨迹块', hintEn: 'Ink', icon: 'pen' },
+  { key: 'table', label: '表格', labelEn: 'Table', hint: '3 × 3', icon: 'table' },
+  { key: 'callout', label: '高亮块', labelEn: 'Callout', hint: '提示框', hintEn: 'Note', icon: 'highlight' },
+  { key: 'quote', label: '引用块', labelEn: 'Quote', icon: 'quote' },
+  { key: 'code', label: '代码块', labelEn: 'Code Block', icon: 'code' },
+  { key: 'math', label: '数学公式块', labelEn: 'Math Block', hint: 'LaTeX / $$', icon: 'formula' },
+  { key: 'inlineMath', label: '行内公式', labelEn: 'Inline Math', hint: 'LaTeX / $', icon: 'formula' },
+  { key: 'status', label: '状态徽章', labelEn: 'Status Badge', icon: 'status' },
+  { key: 'divider', label: '分割线', labelEn: 'Divider', icon: 'divider' },
+  { key: 'scan', label: '智能整理粘贴', labelEn: 'Smart Markdown Paste', hint: 'Markdown 转块', hintEn: 'Blocks', icon: 'scan' },
 ];
 
 export interface InsertPanelProps {
@@ -63,6 +68,7 @@ export function InsertPanel({
   onPickTemplate,
   onOpenStudio,
 }: InsertPanelProps) {
+  const { isEn, t } = useI18n();
   const activeWidgets = prefs && onPickWidget ? getActiveWidgetPresets(prefs) : [];
   const studioEnabled = Boolean(prefs && isModuleEnabled(prefs, 'custom_card_studio'));
   const userTemplates =
@@ -73,22 +79,24 @@ export function InsertPanel({
   return (
     <div
       role="menu"
-      aria-label="插入内容块"
+      aria-label={t('插入内容块', 'Insert block')}
       className="animate-pop-in max-h-[min(70vh,480px)] w-[264px] overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-popover"
     >
       <p className="px-2 pb-1 pt-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-ink-400">
-        插入内容块
+        {t('插入内容块', 'Insert Block')}
       </p>
       <div className="grid grid-cols-1 gap-0.5">
         {INSERT_ITEMS.map((item) => {
           const disabled = busy && (item.key === 'image' || item.key === 'file');
+          const label = isEn ? item.labelEn : item.label;
+          const hint = isEn ? (item.hintEn ?? item.hint) : item.hint;
           return (
             <button
               key={item.key}
               type="button"
               role="menuitem"
               disabled={disabled}
-              aria-label={`插入${item.label}`}
+              aria-label={isEn ? `Insert ${label}` : `插入${label}`}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => onPick(item.key)}
               className={cn(
@@ -98,9 +106,9 @@ export function InsertPanel({
               )}
             >
               <Icon name={item.icon} className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
-              {item.hint ? (
-                <span className="shrink-0 font-mono text-[10px] text-ink-400">{item.hint}</span>
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+              {hint ? (
+                <span className="shrink-0 font-mono text-[10px] text-ink-400">{hint}</span>
               ) : null}
             </button>
           );
@@ -111,7 +119,7 @@ export function InsertPanel({
         <>
           <div className="my-1.5 h-px bg-line-soft" />
           <p className="px-2 pb-1 pt-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-ink-400">
-            交互组件
+            {t('交互组件', 'Interactive Widgets')}
           </p>
           <div className="grid grid-cols-1 gap-0.5">
             {activeWidgets.map((item) => (

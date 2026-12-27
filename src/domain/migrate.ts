@@ -31,6 +31,9 @@ import {
 import {
   BOARD_CARD_MAX_WIDTH,
   BOARD_CARD_MIN_WIDTH,
+  BOARD_EDGE_ARROWS,
+  BOARD_EDGE_STYLES,
+  CARD_PROPERTY_TYPES,
   DEFAULT_SECTION_COLOR,
   DEFAULT_SECTION_HEIGHT,
   DEFAULT_SECTION_WIDTH,
@@ -62,8 +65,14 @@ import {
   type AiPrefs,
   type BoardAnchor,
   type BoardEdge,
+  type BoardEdgeArrow,
+  type BoardEdgeStyle,
+  type BoardTextNode,
   type Card,
   type CardBinding,
+  type CardPropertyDef,
+  type CardPropertyType,
+  type CardPropertyValue,
   type CrystalDb,
   type InteractiveCard,
   type InteractivePayload,
@@ -72,13 +81,16 @@ import {
   type LibraryFolder,
   type MindmapBgColor,
   type MindmapBgPattern,
+  type MindmapBoundary,
   type MindmapDensity,
   type MindmapFontFamily,
   type MindmapGlobalNodeShape,
   type MindmapLayoutMode,
   type MindmapLineStyle,
   type MindmapLineWidth,
+  type MindmapRelation,
   type MindmapStyleConfig,
+  type MindmapSummary,
   type MindmapTheme,
   type NodeColor,
   type NodeFontSize,
@@ -134,6 +146,10 @@ interface LegacyCardBase {
   /** Lumir 2.0：文档标题颜色与对齐方式 */
   titleColor?: unknown;
   titleAlign?: unknown;
+  icon?: unknown;
+  cover?: unknown;
+  aliases?: unknown;
+  properties?: unknown;
 }
 
 type RawCard = LegacyCardBase & {
@@ -231,6 +247,15 @@ function normalizeAiPrefs(raw: unknown): AiPrefs {
 
   const customInstructions =
     typeof record.customInstructions === 'string' ? record.customInstructions.slice(0, 600) : '';
+  const embeddingEnabled = typeof record.embeddingEnabled === 'boolean' ? record.embeddingEnabled : undefined;
+  const embeddingModel =
+    typeof record.embeddingModel === 'string' && record.embeddingModel.trim()
+      ? record.embeddingModel.trim().slice(0, 120)
+      : undefined;
+  const embeddingBaseUrl =
+    typeof record.embeddingBaseUrl === 'string' && record.embeddingBaseUrl.trim()
+      ? record.embeddingBaseUrl.trim().slice(0, 300)
+      : undefined;
 
   return {
     mode,
@@ -239,6 +264,9 @@ function normalizeAiPrefs(raw: unknown): AiPrefs {
     baseUrl,
     ...(Object.keys(profiles).length > 0 ? { profiles } : {}),
     ...(customInstructions ? { customInstructions } : {}),
+    ...(embeddingEnabled !== undefined ? { embeddingEnabled } : {}),
+    ...(embeddingModel ? { embeddingModel } : {}),
+    ...(embeddingBaseUrl ? { embeddingBaseUrl } : {}),
   };
 }
 
@@ -257,6 +285,7 @@ export function sanitizeAiPrefsForExport(ai: AiPrefs | undefined): AiPrefs | und
     ...ai,
     apiKey: '',
     baseUrl: '',
+    embeddingBaseUrl: '',
     ...(profiles ? { profiles } : {}),
   };
 }
@@ -476,7 +505,7 @@ function normalizeColumnList(raw: unknown): string[] {
   return columns;
 }
 
-/** 看板列元信息（v3.2）：只保留命中列且 kind='todo' 的项，其余一律丢弃。 */
+/** 看板列元信息（v3.2+）：保留命中列的 kind / color / wipLimit / collapsed。 */
 function normalizeColumnMeta(
   raw: unknown,
   columns: readonly string[],
@@ -485,9 +514,206 @@ function normalizeColumnMeta(
   const meta: Record<string, KanbanColumnMeta> = {};
   for (const column of columns) {
     const entry = asRecord(record[column]);
-    if (entry.kind === 'todo') meta[column] = { kind: 'todo' };
+    const clean: KanbanColumnMeta = {};
+    if (entry.kind === 'todo') clean.kind = 'todo';
+    if (typeof entry.color === 'string' && (SECTION_COLORS as readonly string[]).includes(entry.color)) {
+      clean.color = entry.color as SectionColor;
+    }
+    if (typeof entry.wipLimit === 'number' && Number.isFinite(entry.wipLimit)) {
+      const lim = Math.floor(entry.wipLimit);
+      if (lim >= 1 && lim <= 99) clean.wipLimit = lim;
+    }
+    if (entry.collapsed === true) clean.collapsed = true;
+    if (Object.keys(clean).length > 0) meta[column] = clean;
   }
   return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
+function normalizeCardProperties(raw: unknown): Record<string, CardPropertyValue> | undefined {
+  const record = asRecord(raw);
+  const out: Record<string, CardPropertyValue> = {};
+  for (const [key, val] of Object.entries(record)) {
+    const k = key.trim().slice(0, 48);
+    if (!k) continue;
+    if (typeof val === 'string') {
+      const s = val.trim().slice(0, 500);
+      if (s) out[k] = s;
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      out[k] = val;
+    } else if (typeof val === 'boolean') {
+      out[k] = val;
+    } else if (Array.isArray(val)) {
+      const arr = val
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim().slice(0, 64))
+        .slice(0, 24);
+      if (arr.length > 0) out[k] = arr;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeCardAliases(raw: unknown): string[] | undefined {
+  const arr = asArray(raw)
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim().slice(0, 64));
+  const unique = Array.from(new Set(arr)).slice(0, 16);
+  return unique.length > 0 ? unique : undefined;
+}
+
+function normalizePropertySchema(raw: unknown): CardPropertyDef[] | undefined {
+  const out: CardPropertyDef[] = [];
+  const seen = new Set<string>();
+  for (const item of asArray(raw)) {
+    const rec = asRecord(item);
+    const key = asString(rec.key, '').trim().slice(0, 48);
+    const label = asString(rec.label, '').trim().slice(0, 48);
+    const type = asString(rec.type, '');
+    if (!key || !label || seen.has(key) || !(CARD_PROPERTY_TYPES as readonly string[]).includes(type)) continue;
+    seen.add(key);
+    const options = asArray(rec.options)
+      .filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+      .map((o) => o.trim().slice(0, 48))
+      .slice(0, 32);
+    const width =
+      typeof rec.width === 'number' && Number.isFinite(rec.width)
+        ? Math.round(clampNumber(rec.width, 64, 480))
+        : undefined;
+    out.push({
+      key,
+      label,
+      type: type as CardPropertyType,
+      ...(options.length > 0 ? { options } : {}),
+      ...(typeof rec.visible === 'boolean' ? { visible: rec.visible } : {}),
+      ...(width !== undefined ? { width } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeBoardTextNodes(raw: unknown): BoardTextNode[] | undefined {
+  const out: BoardTextNode[] = [];
+  const used = new Set<string>();
+  for (const item of asArray(raw)) {
+    const rec = asRecord(item);
+    const id = asString(rec.id, '').trim();
+    const kind = rec.kind === 'sticky' || rec.kind === 'portal' || rec.kind === 'text' ? rec.kind : null;
+    if (!id || !kind || used.has(id)) continue;
+    used.add(id);
+    const posX = normalizeSectionPos(rec.posX);
+    const posY = normalizeSectionPos(rec.posY);
+    const width =
+      typeof rec.width === 'number' && Number.isFinite(rec.width)
+        ? Math.round(clampNumber(rec.width, 100, 800))
+        : undefined;
+    const height =
+      typeof rec.height === 'number' && Number.isFinite(rec.height)
+        ? Math.round(clampNumber(rec.height, 40, 800))
+        : undefined;
+    const color =
+      typeof rec.color === 'string' && (SECTION_COLORS as readonly string[]).includes(rec.color)
+        ? (rec.color as SectionColor)
+        : undefined;
+    const fontSize =
+      rec.fontSize === 'sm' || rec.fontSize === 'md' || rec.fontSize === 'lg' ? rec.fontSize : undefined;
+    const targetViewId = kind === 'portal' && isNonEmptyString(rec.targetViewId) ? rec.targetViewId : undefined;
+    out.push({
+      id,
+      kind,
+      text: asString(rec.text, '').slice(0, 2000),
+      posX,
+      posY,
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+      ...(color ? { color } : {}),
+      ...(targetViewId ? { targetViewId } : {}),
+      ...(fontSize ? { fontSize } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeMindmapRelations(raw: unknown, nodeIds?: ReadonlySet<string>): MindmapRelation[] | undefined {
+  const out: MindmapRelation[] = [];
+  const used = new Set<string>();
+  for (const item of asArray(raw)) {
+    const rec = asRecord(item);
+    const id = asString(rec.id, '').trim();
+    const fromNodeId = asString(rec.fromNodeId, '').trim();
+    const toNodeId = asString(rec.toNodeId, '').trim();
+    if (!id || !fromNodeId || !toNodeId || fromNodeId === toNodeId || used.has(id)) continue;
+    if (nodeIds && (!nodeIds.has(fromNodeId) || !nodeIds.has(toNodeId))) continue;
+    used.add(id);
+    const label = asString(rec.label, '').trim().slice(0, 40);
+    const color =
+      typeof rec.color === 'string' && (NODE_COLORS as readonly string[]).includes(rec.color)
+        ? (rec.color as NodeColor)
+        : undefined;
+    out.push({
+      id,
+      fromNodeId,
+      toNodeId,
+      ...(label ? { label } : {}),
+      ...(color ? { color } : {}),
+      ...(typeof rec.dashed === 'boolean' ? { dashed: rec.dashed } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeMindmapSummaries(raw: unknown, nodeIds?: ReadonlySet<string>): MindmapSummary[] | undefined {
+  const out: MindmapSummary[] = [];
+  const used = new Set<string>();
+  for (const item of asArray(raw)) {
+    const rec = asRecord(item);
+    const id = asString(rec.id, '').trim();
+    const parentNodeId = asString(rec.parentNodeId, '').trim();
+    const ids = asArray(rec.nodeIds).filter(
+      (nid): nid is string => typeof nid === 'string' && nid.length > 0 && (!nodeIds || nodeIds.has(nid)),
+    );
+    if (!id || !parentNodeId || ids.length === 0 || used.has(id)) continue;
+    if (nodeIds && !nodeIds.has(parentNodeId)) continue;
+    used.add(id);
+    const title = asString(rec.title, '').trim().slice(0, 80) || '概要';
+    const color =
+      typeof rec.color === 'string' && (NODE_COLORS as readonly string[]).includes(rec.color)
+        ? (rec.color as NodeColor)
+        : undefined;
+    out.push({
+      id,
+      parentNodeId,
+      nodeIds: Array.from(new Set(ids)),
+      title,
+      ...(color ? { color } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeMindmapBoundaries(raw: unknown, nodeIds?: ReadonlySet<string>): MindmapBoundary[] | undefined {
+  const out: MindmapBoundary[] = [];
+  const used = new Set<string>();
+  for (const item of asArray(raw)) {
+    const rec = asRecord(item);
+    const id = asString(rec.id, '').trim();
+    const ids = asArray(rec.nodeIds).filter(
+      (nid): nid is string => typeof nid === 'string' && nid.length > 0 && (!nodeIds || nodeIds.has(nid)),
+    );
+    if (!id || ids.length === 0 || used.has(id)) continue;
+    used.add(id);
+    const title = asString(rec.title, '').trim().slice(0, 60);
+    const color =
+      typeof rec.color === 'string' && (SECTION_COLORS as readonly string[]).includes(rec.color)
+        ? (rec.color as SectionColor)
+        : undefined;
+    out.push({
+      id,
+      nodeIds: Array.from(new Set(ids)),
+      ...(title ? { title } : {}),
+      ...(color ? { color } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /**
@@ -541,6 +767,18 @@ function normalizeBoardEdges(raw: unknown): BoardEdge[] {
     const fromAnchor = normalizeBoardAnchor(record.fromAnchor);
     const toAnchor = normalizeBoardAnchor(record.toAnchor);
     const label = asString(record.label, '').trim().slice(0, 24);
+    const style =
+      typeof record.style === 'string' && (BOARD_EDGE_STYLES as readonly string[]).includes(record.style)
+        ? (record.style as BoardEdgeStyle)
+        : undefined;
+    const arrow =
+      typeof record.arrow === 'string' && (BOARD_EDGE_ARROWS as readonly string[]).includes(record.arrow)
+        ? (record.arrow as BoardEdgeArrow)
+        : undefined;
+    const color =
+      typeof record.color === 'string' && (SECTION_COLORS as readonly string[]).includes(record.color)
+        ? (record.color as SectionColor)
+        : undefined;
     edges.push({
       id,
       fromItemId,
@@ -548,6 +786,10 @@ function normalizeBoardEdges(raw: unknown): BoardEdge[] {
       ...(fromAnchor ? { fromAnchor } : {}),
       ...(toAnchor ? { toAnchor } : {}),
       ...(label ? { label } : {}),
+      ...(style && style !== 'curve' ? { style } : {}),
+      ...(record.dashed === true ? { dashed: true } : {}),
+      ...(arrow && arrow !== 'end' ? { arrow } : {}),
+      ...(color ? { color } : {}),
     });
   }
   return edges;
@@ -638,6 +880,10 @@ function buildNote(raw: RawCard, id: string, fallbackDate: string, doc: RichDoc)
   const authorType: NoteCard['authorType'] =
     raw.authorType === 'ai_synthesized' && aiMeta ? 'ai_synthesized' : 'human';
   const pinnedAt = normalizePinnedAt(raw.pinnedAt);
+  const icon = isNonEmptyString(raw.icon) ? raw.icon.trim().slice(0, 12) : undefined;
+  const cover = isNonEmptyString(raw.cover) ? raw.cover.trim().slice(0, 500) : undefined;
+  const aliases = normalizeCardAliases(raw.aliases);
+  const properties = normalizeCardProperties(raw.properties);
   return {
     id,
     libraryId: asString(raw.libraryId, ''),
@@ -648,6 +894,10 @@ function buildNote(raw: RawCard, id: string, fallbackDate: string, doc: RichDoc)
     ...(pinnedAt ? { pinnedAt } : {}),
     ...(titleColor && titleColor !== 'default' ? { titleColor } : {}),
     ...(titleAlign && titleAlign !== 'left' ? { titleAlign } : {}),
+    ...(icon ? { icon } : {}),
+    ...(cover ? { cover } : {}),
+    ...(aliases ? { aliases } : {}),
+    ...(properties ? { properties } : {}),
     payload,
     triageStatus: raw.triageStatus === 'trashed' ? 'trashed' : 'inbox',
     capturedDate: normalizeCapturedDate(raw.capturedDate, fallbackDate),
@@ -814,6 +1064,10 @@ function normalizeCard(raw: unknown, index: number, usedIds: Set<string>): Card 
       const authorType: InteractiveCard['authorType'] =
         record.authorType === 'ai_synthesized' && aiMeta ? 'ai_synthesized' : 'human';
       const pinnedAt = normalizePinnedAt(record.pinnedAt);
+      const icon = isNonEmptyString(record.icon) ? record.icon.trim().slice(0, 12) : undefined;
+      const cover = isNonEmptyString(record.cover) ? record.cover.trim().slice(0, 500) : undefined;
+      const aliases = normalizeCardAliases(record.aliases);
+      const properties = normalizeCardProperties(record.properties);
       const card: InteractiveCard = {
         id,
         libraryId: asString(record.libraryId, ''),
@@ -822,6 +1076,10 @@ function normalizeCard(raw: unknown, index: number, usedIds: Set<string>): Card 
         authorType,
         ...(aiMeta ? { aiMeta } : {}),
         ...(pinnedAt ? { pinnedAt } : {}),
+        ...(icon ? { icon } : {}),
+        ...(cover ? { cover } : {}),
+        ...(aliases ? { aliases } : {}),
+        ...(properties ? { properties } : {}),
         payload,
         triageStatus: record.triageStatus === 'trashed' ? 'trashed' : 'inbox',
         capturedDate: normalizeCapturedDate(record.capturedDate, fallbackDate),
@@ -856,6 +1114,7 @@ function v32PrefsFrom(
   rawPrefs: Record<string, unknown>,
 ): Pick<
   Prefs,
+  | 'language'
   | 'fontMode'
   | 'themeMode'
   | 'editorFontSize'
@@ -866,6 +1125,11 @@ function v32PrefsFrom(
   | 'uiMode'
   | 'tagFilter'
   | 'modules'
+  | 'enableTasksHub'
+  | 'enableCalendarView'
+  | 'enableFlashcardsReview'
+  | 'showTagTreeInSidebar'
+  | 'showNotesInSidebarTree'
   | 'showAiInSidebar'
   | 'enableDailyReview'
   | 'enableGraphView'
@@ -874,6 +1138,9 @@ function v32PrefsFrom(
   const modules = normalizeModulePrefs(rawPrefs.modules);
   const customCardTemplates = normalizeCustomCardTemplates(rawPrefs.customCardTemplates);
   return {
+    ...(rawPrefs.language === 'zh' || rawPrefs.language === 'en'
+      ? { language: rawPrefs.language }
+      : {}),
     ...(rawPrefs.fontMode === 'crystal' || rawPrefs.fontMode === 'system' || rawPrefs.fontMode === 'serif'
       ? { fontMode: rawPrefs.fontMode }
       : {}),
@@ -911,6 +1178,21 @@ function v32PrefsFrom(
       ? { tagFilter: rawPrefs.tagFilter.trim() }
       : {}),
     ...(modules ? { modules } : {}),
+    ...(typeof rawPrefs.enableTasksHub === 'boolean'
+      ? { enableTasksHub: rawPrefs.enableTasksHub }
+      : {}),
+    ...(typeof rawPrefs.enableCalendarView === 'boolean'
+      ? { enableCalendarView: rawPrefs.enableCalendarView }
+      : {}),
+    ...(typeof rawPrefs.enableFlashcardsReview === 'boolean'
+      ? { enableFlashcardsReview: rawPrefs.enableFlashcardsReview }
+      : {}),
+    ...(typeof rawPrefs.showTagTreeInSidebar === 'boolean'
+      ? { showTagTreeInSidebar: rawPrefs.showTagTreeInSidebar }
+      : {}),
+    ...(typeof rawPrefs.showNotesInSidebarTree === 'boolean'
+      ? { showNotesInSidebarTree: rawPrefs.showNotesInSidebarTree }
+      : {}),
     ...(typeof rawPrefs.showAiInSidebar === 'boolean'
       ? { showAiInSidebar: rawPrefs.showAiInSidebar }
       : {}),
@@ -984,6 +1266,7 @@ function normalizeLibrary(raw: unknown, index: number, fallbackIcon: string): Li
   const isSystem = record.id === UNCATEGORIZED_LIB_ID;
   const folders = normalizeLibraryFolders(record.folders);
   const rawId = asString(record.id, '').trim();
+  const propertySchema = normalizePropertySchema(record.propertySchema);
   return {
     id: rawId || `lib_mig_${index + 1}`,
     title: isSystem ? '未归类' : asString(record.title, '').trim() || '未命名主库',
@@ -991,6 +1274,7 @@ function normalizeLibrary(raw: unknown, index: number, fallbackIcon: string): Li
     ...(isSystem ? { isSystem: true } : {}),
     sortOrder: asString(record.sortOrder, ''),
     ...(folders.length > 0 ? { folders } : {}),
+    ...(propertySchema ? { propertySchema } : {}),
     createdAt: asTimestamp(record.createdAt, Date.now()),
   };
 }
@@ -1058,6 +1342,8 @@ function normalizeView(raw: unknown, index: number, libraryIds: Set<string>): Wo
     // v5 的 config.edges 是权威数据；只有它不是一个数组时才去读 v4 旧字段 edges（只兜底一次）
     const rawEdges = Array.isArray(configRaw.edges) ? configRaw.edges : record.edges;
     config.edges = normalizeBoardEdges(rawEdges);
+    const textNodes = normalizeBoardTextNodes(configRaw.boardTextNodes);
+    if (textNodes) config.boardTextNodes = textNodes;
     if (configRaw.boardLocked === true) config.boardLocked = true;
   }
 
@@ -1068,10 +1354,13 @@ function normalizeView(raw: unknown, index: number, libraryIds: Set<string>): Wo
     // 空列不写：读取侧 `viewColumns()` 会回落默认三列
     if (columns.length > 0) config.columns = columns;
 
-    // v3.2 待办列：只保留命中列且 kind='todo' 的元信息（未自定义列时按默认三列校验）
+    // v3.2+ 看板列元信息
     const effectiveColumns = columns.length > 0 ? columns : viewColumns({ viewType: 'kanban' } as WorkspaceView);
     const columnMeta = normalizeColumnMeta(configRaw.columnMeta, effectiveColumns);
     if (columnMeta) config.columnMeta = columnMeta;
+    if (typeof configRaw.kanbanShowCover === 'boolean') config.kanbanShowCover = configRaw.kanbanShowCover;
+    const visProps = asArray(configRaw.kanbanVisibleProps).filter((k): k is string => typeof k === 'string' && k.trim().length > 0);
+    if (visProps.length > 0) config.kanbanVisibleProps = Array.from(new Set(visProps)).slice(0, 12);
   }
 
   if (viewType === 'board' || viewType === 'mindmap') {
@@ -1079,7 +1368,7 @@ function normalizeView(raw: unknown, index: number, libraryIds: Set<string>): Wo
     if (viewport) config.viewport = viewport;
   }
 
-  // v3.2 导图叶片显示比例：只属于导图，越界收敛到 0.7–1.4；布局模式与画布样式只保留合法枚举
+  // v3.2+ 导图配置：比例、布局、样式、跨分支关联、概要与外框
   if (viewType === 'mindmap') {
     const rawScale = configRaw.mindmapCardScale;
     if (typeof rawScale === 'number' && Number.isFinite(rawScale)) {
@@ -1093,6 +1382,12 @@ function normalizeView(raw: unknown, index: number, libraryIds: Set<string>): Wo
     }
     const mindmapStyle = normalizeMindmapStyle(configRaw.mindmapStyle);
     if (mindmapStyle) config.mindmapStyle = mindmapStyle;
+    const mindmapRelations = normalizeMindmapRelations(configRaw.mindmapRelations);
+    if (mindmapRelations) config.mindmapRelations = mindmapRelations;
+    const mindmapSummaries = normalizeMindmapSummaries(configRaw.mindmapSummaries);
+    if (mindmapSummaries) config.mindmapSummaries = mindmapSummaries;
+    const mindmapBoundaries = normalizeMindmapBoundaries(configRaw.mindmapBoundaries);
+    if (mindmapBoundaries) config.mindmapBoundaries = mindmapBoundaries;
   }
 
   // v3.3 PDF 视图配置：缺少 assetId 时说明是坏视图，直接丢弃避免破坏不变量
@@ -1198,6 +1493,30 @@ function normalizeViewItem(
       parentItemId && (record.freeSide === 'left' || record.freeSide === 'right')
         ? record.freeSide
         : undefined;
+    const markers = asArray(record.markers).filter(
+      (m): m is NodeMarker => typeof m === 'string' && (NODE_MARKERS as readonly string[]).includes(m),
+    );
+    const uniqueMarkers = markers.length > 0 ? Array.from(new Set(markers)).slice(0, 6) : undefined;
+    const task = record.task === 'todo' || record.task === 'done' ? record.task : undefined;
+    const note = isNonEmptyString(record.note) ? record.note.trim().slice(0, 2000) : undefined;
+    const labels = asArray(record.labels)
+      .filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+      .map((l) => l.trim().slice(0, 24));
+    const uniqueLabels = labels.length > 0 ? Array.from(new Set(labels)).slice(0, 8) : undefined;
+    const callout = isNonEmptyString(record.callout) ? record.callout.trim().slice(0, 120) : undefined;
+    const hyperlink = isNonEmptyString(record.hyperlink) ? record.hyperlink.trim().slice(0, 500) : undefined;
+    const isFloating = record.isFloating === true && !parentItemId ? true : undefined;
+    const rawFloatingPos = asRecord(record.floatingPos);
+    const flx = asFiniteOrNull(rawFloatingPos.x);
+    const fly = asFiniteOrNull(rawFloatingPos.y);
+    const floatingPos =
+      isFloating && flx !== null && fly !== null
+        ? { x: Math.round(clampNumber(flx, -8000, 8000)), y: Math.round(clampNumber(fly, -8000, 8000)) }
+        : undefined;
+    const structure =
+      typeof record.structure === 'string' && (MINDMAP_LAYOUT_MODES as readonly string[]).includes(record.structure)
+        ? (record.structure as MindmapLayoutMode)
+        : undefined;
     const node: ViewNodeItem = {
       ...base,
       itemKind: 'node',
@@ -1211,6 +1530,15 @@ function normalizeViewItem(
       ...(record.italic === true ? { italic: true } : {}),
       ...(record.strike === true ? { strike: true } : {}),
       ...(marker ? { marker } : {}),
+      ...(uniqueMarkers ? { markers: uniqueMarkers } : {}),
+      ...(task ? { task } : {}),
+      ...(note ? { note } : {}),
+      ...(uniqueLabels ? { labels: uniqueLabels } : {}),
+      ...(callout ? { callout } : {}),
+      ...(hyperlink ? { hyperlink } : {}),
+      ...(isFloating ? { isFloating: true } : {}),
+      ...(floatingPos ? { floatingPos } : {}),
+      ...(structure ? { structure } : {}),
       ...(freeOffset ? { freeOffset } : {}),
       ...(freeSide ? { freeSide } : {}),
     };
@@ -1243,6 +1571,9 @@ function normalizeViewItem(
       if (typeof record.width === 'number' && Number.isFinite(record.width)) {
         cardItem.width = Math.round(clampNumber(record.width, BOARD_CARD_MIN_WIDTH, BOARD_CARD_MAX_WIDTH));
       }
+      if (typeof record.cardColor === 'string' && (SECTION_COLORS as readonly string[]).includes(record.cardColor)) {
+        cardItem.cardColor = record.cardColor as SectionColor;
+      }
       if (record.locked === true) cardItem.locked = true;
       // clusterTag 是 v4 旧字段：先留着，等 `migrateClusterTagsToSections` 聚成 Section 后再删
       if (isNonEmptyString(record.clusterTag)) cardItem.clusterTag = record.clusterTag;
@@ -1257,6 +1588,14 @@ function normalizeViewItem(
       }
       const rect = normalizeAnchorRect(record.anchorRect);
       if (rect) cardItem.anchorRect = rect;
+      if (
+        record.highlightColor === 'amber' ||
+        record.highlightColor === 'jade' ||
+        record.highlightColor === 'accent' ||
+        record.highlightColor === 'rose'
+      ) {
+        cardItem.highlightColor = record.highlightColor;
+      }
       return cardItem;
     }
     // kanban：列定义读 config.columns，缺省回落默认三列
@@ -1380,12 +1719,12 @@ function repairViewItems(
     );
   }
 
-  // --- 导图：先修节点树 ---
+  // --- 导图：先修节点树（保留 1 个中心根 + 0..N 个自由主题根）---
   const nodes = items.filter((item): item is ViewNodeItem => item.itemKind === 'node');
   const cards = items.filter((item): item is ViewCardItem => item.itemKind === 'card');
   const byId = new Map(nodes.map((node) => [node.id, node]));
 
-  let root = sortByOrder(nodes.filter((node) => !node.parentItemId))[0];
+  let root = sortByOrder(nodes.filter((node) => !node.parentItemId && !node.isFloating))[0];
   if (!root) {
     const id = nextId('vi_root', usedIds);
     root = {
@@ -1401,13 +1740,17 @@ function repairViewItems(
     byId.set(id, root);
   }
 
-  // 多余根 / 悬空父 / 成环 → 挂到根下（宁可层级变浅，也不丢分支）
+  // 多余非自由根 / 悬空父 / 成环 → 挂到中心根下（自由主题根保留 parentItemId = null）
   const attachToRoot = (node: ViewNodeItem) => {
-    byId.set(node.id, { ...node, parentItemId: root!.id });
+    const { isFloating: _f, floatingPos: _fp, ...rest } = node;
+    void _f;
+    void _fp;
+    byId.set(node.id, { ...rest, parentItemId: root!.id });
   };
   for (const node of nodes) {
     if (node.id === root.id) continue;
     if (!node.parentItemId) {
+      if (node.isFloating) continue;
       attachToRoot(node);
       continue;
     }
@@ -1574,9 +1917,14 @@ function repairEdges(view: WorkspaceView, items: readonly ViewItem[]): Workspace
     const columns = normalizeColumnList(view.config?.columns);
     const effectiveColumns = columns.length > 0 ? columns : viewColumns({ viewType: 'kanban' } as WorkspaceView);
     const columnMeta = normalizeColumnMeta(view.config?.columnMeta, effectiveColumns);
+    const visProps = Array.isArray(view.config?.kanbanVisibleProps)
+      ? Array.from(new Set(view.config.kanbanVisibleProps.filter((k) => typeof k === 'string' && k.trim()))).slice(0, 12)
+      : undefined;
     return withConfig(view, {
       ...(columns.length > 0 ? { columns } : {}),
       ...(columnMeta ? { columnMeta } : {}),
+      ...(typeof view.config?.kanbanShowCover === 'boolean' ? { kanbanShowCover: view.config.kanbanShowCover } : {}),
+      ...(visProps && visProps.length > 0 ? { kanbanVisibleProps: visProps } : {}),
     });
   }
 
@@ -1593,11 +1941,22 @@ function repairEdges(view: WorkspaceView, items: readonly ViewItem[]): Workspace
         ? (rawLayout as MindmapLayoutMode)
         : undefined;
     const mindmapStyle = normalizeMindmapStyle(view.config?.mindmapStyle);
+    const nodeIds = new Set(
+      items
+        .filter((item): item is ViewNodeItem => item.viewId === view.id && item.itemKind === 'node')
+        .map((item) => item.id),
+    );
+    const mindmapRelations = normalizeMindmapRelations(view.config?.mindmapRelations, nodeIds);
+    const mindmapSummaries = normalizeMindmapSummaries(view.config?.mindmapSummaries, nodeIds);
+    const mindmapBoundaries = normalizeMindmapBoundaries(view.config?.mindmapBoundaries, nodeIds);
     return withConfig(view, {
       ...(viewport ? { viewport } : {}),
       ...(cardScale !== undefined ? { mindmapCardScale: cardScale } : {}),
       ...(mindmapLayout ? { mindmapLayout } : {}),
       ...(mindmapStyle ? { mindmapStyle } : {}),
+      ...(mindmapRelations ? { mindmapRelations } : {}),
+      ...(mindmapSummaries ? { mindmapSummaries } : {}),
+      ...(mindmapBoundaries ? { mindmapBoundaries } : {}),
     });
   }
 
@@ -1637,6 +1996,18 @@ function repairEdges(view: WorkspaceView, items: readonly ViewItem[]): Workspace
     const fromAnchor = normalizeBoardAnchor(edge.fromAnchor);
     const toAnchor = normalizeBoardAnchor(edge.toAnchor);
     const label = typeof edge.label === 'string' ? edge.label.trim().slice(0, 24) : '';
+    const style =
+      typeof edge.style === 'string' && (BOARD_EDGE_STYLES as readonly string[]).includes(edge.style)
+        ? edge.style
+        : undefined;
+    const arrow =
+      typeof edge.arrow === 'string' && (BOARD_EDGE_ARROWS as readonly string[]).includes(edge.arrow)
+        ? edge.arrow
+        : undefined;
+    const color =
+      typeof edge.color === 'string' && (SECTION_COLORS as readonly string[]).includes(edge.color)
+        ? edge.color
+        : undefined;
     edges.push({
       id,
       fromItemId: edge.fromItemId,
@@ -1644,11 +2015,17 @@ function repairEdges(view: WorkspaceView, items: readonly ViewItem[]): Workspace
       ...(fromAnchor ? { fromAnchor } : {}),
       ...(toAnchor ? { toAnchor } : {}),
       ...(label ? { label } : {}),
+      ...(style && style !== 'curve' ? { style } : {}),
+      ...(edge.dashed === true ? { dashed: true } : {}),
+      ...(arrow && arrow !== 'end' ? { arrow } : {}),
+      ...(color ? { color } : {}),
     });
   }
   const viewport = normalizeViewport(view.config?.viewport);
+  const boardTextNodes = normalizeBoardTextNodes(view.config?.boardTextNodes);
   return withConfig(view, {
     edges,
+    ...(boardTextNodes ? { boardTextNodes } : {}),
     ...(viewport ? { viewport } : {}),
     ...(view.config?.boardLocked === true ? { boardLocked: true } : {}),
   });

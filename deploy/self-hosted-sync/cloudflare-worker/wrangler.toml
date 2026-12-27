@@ -1,0 +1,11 @@
+name = "lumir-webdav"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[r2_buckets]]
+binding = "LUMIR_BUCKET"
+bucket_name = "lumir-vault"
+
+# 部署前请通过 wrangler secret 设置认证凭据：
+# npx wrangler secret put WEBDAV_USER
+# npx wrangler secret put WEBDAV_PASS

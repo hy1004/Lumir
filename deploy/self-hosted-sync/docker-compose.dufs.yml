@@ -1,0 +1,15 @@
+services:
+  dufs:
+    image: sigoden/dufs:latest
+    container_name: lumir-webdav-dufs
+    restart: unless-stopped
+    # 默认仅监听本机回环地址，公网访问请配合 Caddy/Nginx HTTPS 反代或 Tailscale
+    ports:
+      - "127.0.0.1:5005:5000"
+    volumes:
+      - ./dufs-data:/data
+    command:
+      - /data
+      - --allow-all
+      - -a
+      - "${LUMIR_WEBDAV_USER:-lumir}:${LUMIR_WEBDAV_PASS:-change-me-now}@/:rw"

@@ -12,9 +12,11 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useApp, useConciseMode, type SettingsSection } from '@/app/store';
+import { OPEN_NOTE_TEMPLATES_EVENT, type OpenNoteTemplatesDetail } from '@/app/events';
 import { BrandMark } from '@/components/BrandMark';
 import { Icon, type IconName } from '@/components/Icon';
 import { Button, EmptyState, IconButton, Input, Segmented, cn, type SegmentedOption } from '@/components/ui';
+import { useI18n } from '@/i18n';
 import { isModuleEnabled } from '@/domain/modules';
 import { MODULE_REGISTRY } from '@/modules/registry';
 import {
@@ -24,15 +26,18 @@ import {
   selectTrashedCount,
 } from '@/domain/selectors';
 import { AI_PROVIDER_PRESETS, isRemoteAiConfigured, providerPresetOf, testProviderConnection } from '@/ai/providers';
+import { getVectorIndexStats, indexCardsEmbeddings } from '@/ai/embeddings';
 import {
   cardLabel,
   isNoteCard,
   type AiPrefs,
+  type AppLanguage,
   type CaptureTarget,
   type EditorFontSize,
   type FontMode,
   type HeadingFontSize,
   type ReadingWidth,
+  type SidebarExtensionFlag,
   type ThemeMode,
   type UiMode,
 } from '@/domain/types';
@@ -49,6 +54,11 @@ const AI_MODES: Array<SegmentedOption<AiPrefs['mode']>> = [
   { value: 'openai', label: 'OpenAI' },
   { value: 'claude', label: 'Claude' },
   { value: 'deepseek', label: 'DeepSeek' },
+];
+
+const LANGUAGE_OPTIONS: Array<SegmentedOption<AppLanguage>> = [
+  { value: 'zh', label: '简体中文' },
+  { value: 'en', label: 'English' },
 ];
 
 const THEME_MODES: Array<SegmentedOption<ThemeMode>> = [
@@ -89,7 +99,7 @@ const UI_MODES: Array<SegmentedOption<UiMode>> = [
 
 const CAPTURE_TARGETS: Array<SegmentedOption<CaptureTarget>> = [
   { value: 'vault', label: '当前主库' },
-  { value: 'inbox', label: '待归库' },
+  { value: 'inbox', label: '收集箱' },
 ];
 
 type ConfirmAction = 'starter' | 'reset' | 'clear' | 'emptyTrash' | null;
@@ -114,7 +124,7 @@ function SettingRow({
   control: ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-6 py-3.5">
+    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2.5 py-3.5 sm:flex-nowrap">
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-medium text-ink-900">{label}</p>
         {description ? (
@@ -130,6 +140,7 @@ function SettingRow({
 
 export function SettingsPage() {
   const { state, actions, view } = useApp();
+  const { lang, t, setLanguage } = useI18n();
   const concise = useConciseMode();
   const open = state.ui.settingsOpen;
   const stats = selectStats(state.db);
@@ -137,6 +148,7 @@ export function SettingsPage() {
 
   const [section, setSection] = useState<SettingsSection>(state.ui.settingsSection ?? 'general');
   const [pending, setPending] = useState<ConfirmAction>(null);
+  const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
   const [trashQuery, setTrashQuery] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
@@ -146,6 +158,12 @@ export function SettingsPage() {
     | { kind: 'ok'; message: string }
     | { kind: 'error'; message: string }
   >({ kind: 'idle' });
+  const [embedState, setEmbedState] = useState<{
+    busy: boolean;
+    message: string | null;
+    error: boolean;
+    tick: number;
+  }>({ busy: false, message: null, error: false, tick: 0 });
 
   const trashedCount = useMemo(() => selectTrashedCount(state.db), [state.db]);
   const trashedCards = useMemo(() => selectTrashedCards(state.db), [state.db]);
@@ -171,10 +189,12 @@ export function SettingsPage() {
   useEffect(() => {
     if (open) {
       setSection(state.ui.settingsSection ?? 'general');
+      setConfirmPurgeId(null);
       return;
     }
     clearConfirmTimer();
     setPending(null);
+    setConfirmPurgeId(null);
     setTrashQuery('');
   }, [open, state.ui.settingsSection]);
 
@@ -209,12 +229,12 @@ export function SettingsPage() {
 
   const savingText =
     state.ui.saving === 'saving'
-      ? '正在保存…'
+      ? t('正在保存…', 'Saving…')
       : state.ui.saving === 'error'
-        ? '写入失败'
+        ? t('写入失败', 'Save error')
         : state.ui.saving === 'saved'
-          ? '已保存到本机'
-          : '本地存储已就绪';
+          ? t('已保存到本机', 'Saved locally')
+          : t('本地存储已就绪', 'Local storage ready');
   const savingTone =
     state.ui.saving === 'error'
       ? 'text-rose-600'
@@ -234,22 +254,102 @@ export function SettingsPage() {
 
   const currentNav = NAV_ITEMS.find((item) => item.id === section) ?? NAV_ITEMS[0];
 
+  const themeOptions: Array<SegmentedOption<ThemeMode>> = useMemo(
+    () =>
+      lang === 'en'
+        ? [
+            { value: 'light', label: 'Paper' },
+            { value: 'dark', label: 'Dark' },
+            { value: 'sepia', label: 'Sepia' },
+            { value: 'system', label: 'System' },
+          ]
+        : THEME_MODES,
+    [lang],
+  );
+  const fontOptions: Array<SegmentedOption<FontMode>> = useMemo(
+    () =>
+      lang === 'en'
+        ? [
+            { value: 'system', label: 'System' },
+            { value: 'crystal', label: 'Sans' },
+            { value: 'serif', label: 'Serif' },
+          ]
+        : FONT_MODES,
+    [lang],
+  );
+  const editorSizeOptions: Array<SegmentedOption<EditorFontSize>> = useMemo(
+    () =>
+      lang === 'en'
+        ? [
+            { value: 'sm', label: 'Small' },
+            { value: 'md', label: 'Medium' },
+            { value: 'lg', label: 'Large' },
+          ]
+        : EDITOR_FONT_SIZES,
+    [lang],
+  );
+  const headingSizeOptions: Array<SegmentedOption<HeadingFontSize>> = useMemo(
+    () =>
+      lang === 'en'
+        ? [
+            { value: 'sm', label: 'Compact' },
+            { value: 'md', label: 'Medium' },
+            { value: 'lg', label: 'Large' },
+          ]
+        : HEADING_FONT_SIZES,
+    [lang],
+  );
+  const widthOptions: Array<SegmentedOption<ReadingWidth>> = useMemo(
+    () =>
+      lang === 'en'
+        ? [
+            { value: 'narrow', label: 'Narrow' },
+            { value: 'standard', label: 'Standard' },
+            { value: 'wide', label: 'Wide' },
+          ]
+        : READING_WIDTHS,
+    [lang],
+  );
+  const uiModeOptions: Array<SegmentedOption<UiMode>> = useMemo(
+    () =>
+      lang === 'en'
+        ? [
+            { value: 'standard', label: 'Standard' },
+            { value: 'concise', label: 'Concise' },
+          ]
+        : UI_MODES,
+    [lang],
+  );
+  const captureTargetOptions: Array<SegmentedOption<CaptureTarget>> = useMemo(
+    () =>
+      lang === 'en'
+        ? [
+            { value: 'vault', label: 'Current Library' },
+            { value: 'inbox', label: 'Inbox' },
+          ]
+        : CAPTURE_TARGETS,
+    [lang],
+  );
+
   const shortcuts: Array<{ keys: string; desc: string }> = [
-    { keys: modShortcut('K'), desc: '打开全局命令与搜索面板（支持 tag:/lib:/is: 高级检索）' },
-    { keys: modShortcut('N'), desc: '呼出随手记快速记录弹窗' },
-    { keys: MOD_ENTER, desc: '在随手记或行内输入框中提交保存' },
-    { keys: modShortcut('Z'), desc: '全局撤销上一步内容变更' },
-    { keys: modShiftShortcut('Z'), desc: '全局重做已撤销的内容变更' },
-    { keys: modShortcut('F'), desc: '在文档编辑器或 PDF 阅读器内全文检索' },
-    { keys: modShortcut('J'), desc: '直达右侧伴随栏「Lumir AI」并聚焦输入' },
-    { keys: modShiftShortcut('J'), desc: '在文档编辑器内呼出内联 AI 写作条' },
-    { keys: modShortcut('.'), desc: '折叠 / 展开右侧统一伴随栏' },
-    { keys: modShortcut('\\'), desc: '折叠 / 展开左侧空间侧边栏' },
-    { keys: `${modShortcut('[')} / ${modShortcut(']')}`, desc: '导航历史后退 / 前进' },
-    { keys: 'Alt + 单击', desc: '全场景统一：强制在右侧伴随栏预览卡片' },
-    { keys: modShortcut(','), desc: '打开 / 关闭偏好设置' },
-    { keys: modShortcut('S'), desc: '在文档编辑器中立即保存' },
-    { keys: 'Esc', desc: '由外到内逐层关闭弹窗、筛选或取消多选' },
+    { keys: modShortcut('K'), desc: t('打开全局命令与搜索面板（支持 tag:/lib:/is: 高级检索）', 'Open global command palette & search') },
+    { keys: modShortcut('N'), desc: t('呼出随手记快速记录弹窗', 'Open quick capture modal') },
+    { keys: MOD_ENTER, desc: t('在随手记或行内输入框中提交保存', 'Submit quick capture or inline edit') },
+    { keys: modShortcut('Z'), desc: t('全局撤销上一步内容变更', 'Undo last change') },
+    { keys: modShiftShortcut('Z'), desc: t('全局重做已撤销的内容变更', 'Redo last undone change') },
+    { keys: modShortcut('F'), desc: t('在文档编辑器或 PDF 阅读器内全文检索', 'Find inside note editor or PDF reader') },
+    { keys: modShortcut('J'), desc: t('直达右侧伴随栏「Lumir AI」并聚焦输入', 'Open Lumir AI side pane') },
+    { keys: modShiftShortcut('J'), desc: t('在文档编辑器内呼出内联 AI 写作条', 'Open inline AI assistant in editor') },
+    { keys: modShiftShortcut('L'), desc: t('开启 / 关闭双栏灵活分屏对照', 'Toggle flexible workspace split view') },
+    { keys: modShortcut('.'), desc: t('折叠 / 展开右侧统一伴随栏', 'Toggle right inspector dock') },
+    { keys: modShortcut('\\'), desc: t('折叠 / 展开左侧空间侧边栏', 'Toggle left sidebar') },
+    { keys: `${modShortcut('[')} / ${modShortcut(']')}`, desc: t('导航历史后退 / 前进', 'Navigate back / forward') },
+    { keys: 'Alt + D', desc: t('打开 / 创建今日日记', 'Open or create today’s daily note') },
+    { keys: 'Alt + Shift + S', desc: t('互换主工作区分屏窗格', 'Swap split workspace panes') },
+    { keys: t('Alt + 单击', 'Alt + Click'), desc: t('全场景统一：强制在右侧伴随栏预览卡片', 'Open any card in right side pane') },
+    { keys: modShortcut(','), desc: t('打开 / 关闭偏好设置', 'Open / close Preferences') },
+    { keys: modShortcut('S'), desc: t('在文档编辑器中立即保存', 'Save document immediately') },
+    { keys: 'Esc', desc: t('由外到内逐层关闭弹窗、筛选或取消多选', 'Close overlays, filters, or clear selection') },
   ];
 
   return (
@@ -258,7 +358,7 @@ export function SettingsPage() {
       data-settings-page="true"
       role="dialog"
       aria-modal="true"
-      aria-label="偏好设置"
+      aria-label={t('偏好设置', 'Settings')}
     >
       <button
         type="button"
@@ -267,20 +367,38 @@ export function SettingsPage() {
         className="animate-mask-in absolute inset-0 cursor-default bg-ink-950/32 backdrop-blur-[2px]"
       />
 
-      <div className="animate-dialog-in relative z-10 flex h-[min(82vh,660px)] w-[min(860px,calc(100vw-48px))] overflow-hidden rounded-2xl border border-line bg-surface shadow-dialog">
+      <div className="animate-dialog-in relative z-10 flex h-[min(86vh,660px)] w-[min(860px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-dialog sm:flex-row">
         {/* 左侧分类导航栏 */}
         <aside
-          aria-label="设置分类"
-          className="flex w-[204px] shrink-0 flex-col border-r border-line bg-paper-deep/75 p-3 select-none"
+          aria-label={t('设置分类', 'Settings categories')}
+          className="flex shrink-0 flex-col border-b border-line bg-paper-deep/75 p-2.5 select-none sm:w-[200px] sm:border-r sm:border-b-0 sm:p-3"
         >
-          <div className="px-2 pb-3 pt-1">
-            <h1 className="text-[14px] font-semibold tracking-[-0.015em] text-ink-950">偏好设置</h1>
-            <p className="mt-0.5 text-[11px] text-ink-400">本地优先 · 只存本机</p>
+          <div className="hidden px-2 pb-3 pt-1 sm:block">
+            <h1 className="text-[14px] font-semibold tracking-[-0.015em] text-ink-950">
+              {t('偏好设置', 'Preferences')}
+            </h1>
+            <p className="mt-0.5 text-[11px] text-ink-400">
+              {t('本地优先 · 只存本机', 'Local-first · On your device')}
+            </p>
           </div>
 
-          <nav className="flex flex-1 flex-col gap-0.5">
+          <nav className="no-scrollbar flex flex-row gap-1 overflow-x-auto sm:flex-1 sm:flex-col sm:gap-0.5 sm:overflow-visible">
             {NAV_ITEMS.map((item) => {
               const active = section === item.id;
+              const navLabel =
+                lang === 'en'
+                  ? (
+                      {
+                        general: 'General',
+                        extensions: 'Extensions',
+                        ai: 'Lumir AI',
+                        mcp: 'MCP Control',
+                        trash: 'Trash',
+                        storage: 'Storage & Backup',
+                        shortcuts: 'Shortcuts & About',
+                      } as Record<SettingsSection, string>
+                    )[item.id]
+                  : item.label;
               return (
                 <button
                   key={item.id}
@@ -288,7 +406,7 @@ export function SettingsPage() {
                   onClick={() => setSection(item.id)}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'press flex h-8 items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors',
+                    'press flex h-8 shrink-0 items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors',
                     active
                       ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
                       : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-900',
@@ -298,7 +416,7 @@ export function SettingsPage() {
                     name={item.icon}
                     className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-accent-600' : 'text-ink-400')}
                   />
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  <span className="min-w-0 flex-1 truncate">{navLabel}</span>
                   {item.id === 'trash' && trashedCount > 0 ? (
                     <span className="rounded bg-paper-deep px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-500">
                       {trashedCount}
@@ -309,7 +427,7 @@ export function SettingsPage() {
             })}
           </nav>
 
-          <div className="mt-auto border-t border-line-soft px-2 pt-2.5 text-[11px] text-ink-400">
+          <div className="mt-auto hidden border-t border-line-soft px-2 pt-2.5 text-[11px] text-ink-400 sm:block">
             <span className={cn('inline-flex items-center gap-1.5 font-medium', savingTone)}>
               <span className={cn('h-1.5 w-1.5 rounded-full', savingDot)} />
               {savingText}
@@ -319,51 +437,90 @@ export function SettingsPage() {
 
         {/* 右侧设置内容区 */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
-          <header className="flex h-12 shrink-0 items-center justify-between border-b border-line-soft px-6">
-            <h2 className="text-[14.5px] font-semibold text-ink-950">{currentNav.label}</h2>
-            <IconButton label="关闭设置 (Esc)" size="xs" onClick={actions.closeSettings}>
+          <header className="flex h-12 shrink-0 items-center justify-between border-b border-line-soft px-4 sm:px-6">
+            <h2 className="text-[14.5px] font-semibold text-ink-950">
+              {lang === 'en'
+                ? (
+                    {
+                      general: 'General & Appearance',
+                      extensions: 'Extensions',
+                      ai: 'Lumir AI',
+                      mcp: 'MCP External Control',
+                      trash: 'Trash',
+                      storage: 'Local Storage & Backup',
+                      shortcuts: 'Shortcuts & About',
+                    } as Record<SettingsSection, string>
+                  )[currentNav.id]
+                : currentNav.label}
+            </h2>
+            <IconButton label={t('关闭设置 (Esc)', 'Close Settings (Esc)')} size="xs" onClick={actions.closeSettings}>
               <Icon name="close" className="h-4 w-4" />
             </IconButton>
           </header>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4" data-settings-scroll="true">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6" data-settings-scroll="true">
             {section === 'general' ? (
               <div className="divide-y divide-line-soft">
                 <SettingRow
-                  label="外观主题"
-                  description="支持暖档案纸、低眩光墨夜深空、护眼羊皮纸及自动跟随系统深浅色。"
+                  label={t('界面语言 / Language', 'Language / 界面语言')}
+                  description={t(
+                    '切换工作台菜单、提示语与编辑器工具栏语言（默认简体中文）。',
+                    'Switch workspace UI, labels, and editor locale.',
+                  )}
                   control={
                     <Segmented
-                      options={THEME_MODES}
+                      options={LANGUAGE_OPTIONS}
+                      value={lang}
+                      onChange={setLanguage}
+                      ariaLabel={t('界面语言', 'UI Language')}
+                    />
+                  }
+                />
+
+                <SettingRow
+                  label={t('外观主题', 'Appearance Theme')}
+                  description={t(
+                    '支持暖档案纸、低眩光墨夜深空、护眼羊皮纸及自动跟随系统深浅色。',
+                    'Warm paper, low-glare dark, sepia reading paper, or follow system.',
+                  )}
+                  control={
+                    <Segmented
+                      options={themeOptions}
                       value={state.db.prefs.themeMode ?? 'light'}
                       onChange={actions.setThemeMode}
-                      ariaLabel="外观主题"
+                      ariaLabel={t('外观主题', 'Appearance Theme')}
                     />
                   }
                 />
 
                 <SettingRow
-                  label="显示字体"
-                  description="「跟随系统」采用本机 UI 字体；「内置字体」使用 Inter + JetBrains Mono；「书卷衬线」适合长文精读。"
+                  label={t('显示字体', 'Display Font')}
+                  description={t(
+                    '「跟随系统」采用本机 UI 字体；「内置字体」使用 Inter + JetBrains Mono；「书卷衬线」适合长文精读。',
+                    'System UI font, Inter + JetBrains Mono, or bookish serif.',
+                  )}
                   control={
                     <Segmented
-                      options={FONT_MODES}
+                      options={fontOptions}
                       value={state.db.prefs.fontMode ?? 'system'}
                       onChange={actions.setFontMode}
-                      ariaLabel="字体模式"
+                      ariaLabel={t('字体模式', 'Font Mode')}
                     />
                   }
                 />
 
                 <SettingRow
-                  label="正文编辑字号"
-                  description="实时调整文档编辑器正文大小（15px / 16.5px / 18px）。"
+                  label={t('正文编辑字号', 'Editor Font Size')}
+                  description={t(
+                    '实时调整文档编辑器正文大小（15px / 16.5px / 18px）。',
+                    'Adjust editor body font size (15px / 16.5px / 18px).',
+                  )}
                   control={
                     <Segmented
-                      options={EDITOR_FONT_SIZES}
+                      options={editorSizeOptions}
                       value={state.db.prefs.editorFontSize ?? 'md'}
                       onChange={actions.setEditorFontSize}
-                      ariaLabel="正文编辑字号"
+                      ariaLabel={t('正文编辑字号', 'Editor Font Size')}
                     />
                   }
                 />
@@ -371,9 +528,12 @@ export function SettingsPage() {
                 {/* 标题样式分组：标题居中 / 标题字号 / 彩色标题 + 实时预览 */}
                 <div className="py-3.5" data-settings-heading-style="true">
                   <div className="mb-2.5">
-                    <p className="text-[13px] font-medium text-ink-900">标题样式</p>
+                    <p className="text-[13px] font-medium text-ink-900">{t('标题样式', 'Heading Style')}</p>
                     <p data-explain="" className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
-                      统一设置文档主标题与各级正文标题（H1–H6）的居中对齐、字号比例与彩色层级。
+                      {t(
+                        '统一设置文档主标题与各级正文标题（H1–H6）的居中对齐、字号比例与彩色层级。',
+                        'Customize document title & H1-H6 alignment, scale, and colors.',
+                      )}
                     </p>
                   </div>
 
@@ -393,16 +553,16 @@ export function SettingsPage() {
                         <div className="divide-y divide-line-soft px-3.5">
                           <div className="flex items-center justify-between gap-4 py-2.5">
                             <div className="min-w-0 flex-1">
-                              <p className="text-[12.5px] font-medium text-ink-800">标题居中</p>
+                              <p className="text-[12.5px] font-medium text-ink-800">{t('标题居中', 'Center Headings')}</p>
                               <p data-explain="" className="mt-0.5 text-[11px] text-ink-400">
-                                将文档主标题与正文 H1–H6 标题居中显示
+                                {t('将文档主标题与正文 H1–H6 标题居中显示', 'Center document title and H1-H6 headings')}
                               </p>
                             </div>
                             <button
                               type="button"
                               role="switch"
                               aria-checked={headingCentered}
-                              aria-label="标题居中"
+                              aria-label={t('标题居中', 'Center Headings')}
                               onClick={() => actions.setHeadingAlign(headingCentered ? 'left' : 'center')}
                               className={cn(
                                 'press relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors',
@@ -421,32 +581,32 @@ export function SettingsPage() {
 
                           <div className="flex items-center justify-between gap-4 py-2.5">
                             <div className="min-w-0 flex-1">
-                              <p className="text-[12.5px] font-medium text-ink-800">标题字号</p>
+                              <p className="text-[12.5px] font-medium text-ink-800">{t('标题字号', 'Heading Size')}</p>
                               <p data-explain="" className="mt-0.5 text-[11px] text-ink-400">
-                                按比例调节主标题与各级标题大小
+                                {t('按比例调节主标题与各级标题大小', 'Scale document and section headings')}
                               </p>
                             </div>
                             <Segmented
-                              options={HEADING_FONT_SIZES}
+                              options={headingSizeOptions}
                               value={headingSize}
                               onChange={actions.setHeadingFontSize}
-                              ariaLabel="标题字号"
+                              ariaLabel={t('标题字号', 'Heading Size')}
                               size="sm"
                             />
                           </div>
 
                           <div className="flex items-center justify-between gap-4 py-2.5">
                             <div className="min-w-0 flex-1">
-                              <p className="text-[12.5px] font-medium text-ink-800">彩色标题</p>
+                              <p className="text-[12.5px] font-medium text-ink-800">{t('彩色标题', 'Colorful Headings')}</p>
                               <p data-explain="" className="mt-0.5 text-[11px] text-ink-400">
-                                为 H1–H6 自动分配低饱和主题色，层次一目了然
+                                {t('为 H1–H6 自动分配低饱和主题色，层次一目了然', 'Apply subtle accent tones across H1-H6 levels')}
                               </p>
                             </div>
                             <button
                               type="button"
                               role="switch"
                               aria-checked={colorfulHeadings}
-                              aria-label="彩色标题"
+                              aria-label={t('彩色标题', 'Colorful Headings')}
                               onClick={() => actions.setColorfulHeadings(!colorfulHeadings)}
                               className={cn(
                                 'press relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors',
@@ -503,43 +663,131 @@ export function SettingsPage() {
                 </div>
 
                 <SettingRow
-                  label="阅读与写作版宽"
-                  description="控制卡片流与全屏文档编辑器的行宽，兼顾专注阅读与宽屏对照。"
+                  label={t('阅读与写作版宽', 'Reading Width')}
+                  description={t(
+                    '控制卡片流与全屏文档编辑器的行宽，兼顾专注阅读与宽屏对照。',
+                    'Line width for note streams and full-page editor.',
+                  )}
                   control={
                     <Segmented
-                      options={READING_WIDTHS}
+                      options={widthOptions}
                       value={state.db.prefs.readingWidth ?? 'standard'}
                       onChange={actions.setReadingWidth}
-                      ariaLabel="阅读版宽"
+                      ariaLabel={t('阅读版宽', 'Reading Width')}
                     />
                   }
                 />
 
                 <SettingRow
-                  label="界面密度与说明"
-                  description="简洁模式会隐藏全应用的说明、引导与副标题，只保留核心内容与操作。"
+                  label={t('界面密度与说明', 'UI Density')}
+                  description={t(
+                    '简洁模式会隐藏全应用的说明、引导与副标题，只保留核心内容与操作。',
+                    'Concise mode hides helper hints and subtitles across the app.',
+                  )}
                   control={
                     <Segmented
-                      options={UI_MODES}
+                      options={uiModeOptions}
                       value={state.db.prefs.uiMode ?? 'standard'}
                       onChange={actions.setUiMode}
-                      ariaLabel="界面模式"
+                      ariaLabel={t('界面模式', 'UI Mode')}
                     />
                   }
                 />
 
                 <SettingRow
-                  label="随手记默认落点"
-                  description="决定新建速记卡片的默认归属：跟随当前浏览主库，或统一进入「待归库」。"
+                  label={t('随手记默认落点', 'Default Capture Target')}
+                  description={t(
+                    '决定新建速记卡片的默认归属：跟随当前浏览主库，或统一进入「收集箱」。',
+                    'Save new quick captures into the active library or Inbox.',
+                  )}
                   control={
                     <Segmented
-                      options={CAPTURE_TARGETS}
+                      options={captureTargetOptions}
                       value={state.db.prefs.captureTarget ?? 'vault'}
                       onChange={actions.setCaptureTarget}
-                      ariaLabel="默认新建位置"
+                      ariaLabel={t('默认新建位置', 'Default Capture Target')}
                     />
                   }
                 />
+
+                <SettingRow
+                  label={t('每日日记默认模板', 'Daily Note Template')}
+                  description={t(
+                    '在模板库中预览、编辑或指定点击「今日日记」时自动套用的模板。',
+                    'Manage or pick the default template used for Daily Notes.',
+                  )}
+                  control={
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        actions.closeSettings();
+                        window.dispatchEvent(
+                          new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                            detail: { mode: 'create' },
+                          }),
+                        );
+                      }}
+                    >
+                      {t('管理模板…', 'Manage Templates…')}
+                    </Button>
+                  }
+                />
+
+                <div className="py-3.5">
+                  <div className="mb-2">
+                    <p className="text-[13px] font-medium text-ink-900">{t('侧栏显示', 'Sidebar Display')}</p>
+                    <p data-explain="" className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
+                      {t('控制左侧主库目录树中呈现哪些附加层级。', 'Choose extra items shown in the left library tree.')}
+                    </p>
+                  </div>
+                  <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line bg-paper/45">
+                    {(
+                      [
+                        {
+                          flag: 'showTagTreeInSidebar' as SidebarExtensionFlag,
+                          name: t('侧栏嵌套标签树', 'Nested Tag Tree'),
+                          desc: t('在左侧栏主库树下方展示可折叠的 #标签 层级树。', 'Show collapsible #tag hierarchy below libraries.'),
+                          enabled: state.db.prefs.showTagTreeInSidebar !== false,
+                        },
+                        {
+                          flag: 'showNotesInSidebarTree' as SidebarExtensionFlag,
+                          name: t('侧栏树内展开单篇笔记', 'Show Notes in Tree'),
+                          desc: t('默认仅展示文件夹与空间视图；开启后可在目录树中直接展开每篇笔记。', 'Display individual notes inside folders in the sidebar tree.'),
+                          enabled: state.db.prefs.showNotesInSidebarTree === true,
+                        },
+                      ] as const
+                    ).map((pref) => (
+                      <div key={pref.flag} className="flex items-center justify-between gap-4 px-3.5 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[12.5px] font-medium text-ink-800">{pref.name}</p>
+                          <p data-explain="" className="mt-0.5 text-[11px] text-ink-400">
+                            {pref.desc}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={pref.enabled}
+                          aria-label={pref.name}
+                          onClick={() => actions.setExtensionFlag(pref.flag, !pref.enabled)}
+                          className={cn(
+                            'press relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors',
+                            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/40',
+                            pref.enabled ? 'bg-accent-600' : 'bg-ink-300/60',
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              'pointer-events-none block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform',
+                              pref.enabled ? 'translate-x-[18px]' : 'translate-x-[2px]',
+                            )}
+                          />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             ) : null}
 
@@ -563,10 +811,43 @@ export function SettingsPage() {
                     {(
                       [
                         {
-                          flag: 'showAiInSidebar' as const,
+                          flag: 'enableTasksHub',
+                          name: '全局待办',
+                          desc: '在左侧栏高频工具区显示全局待办汇总入口（关闭后仍可随时用 ⌘K 打开）。',
+                          icon: 'todo',
+                          enabled: state.db.prefs.enableTasksHub !== false,
+                          onOpen: () => {
+                            actions.closeSettings();
+                            actions.openTasksHub();
+                          },
+                        },
+                        {
+                          flag: 'enableCalendarView',
+                          name: '日历视图',
+                          desc: '在左侧栏高频工具区显示月历与按日回顾入口（关闭后仍可用 ⌘K 打开）。',
+                          icon: 'clock',
+                          enabled: state.db.prefs.enableCalendarView !== false,
+                          onOpen: () => {
+                            actions.closeSettings();
+                            actions.openCalendarView();
+                          },
+                        },
+                        {
+                          flag: 'enableFlashcardsReview',
+                          name: '间隔复习',
+                          desc: '在左侧栏高频工具区显示 FSRS 间隔复习入口（关闭后仍可用 ⌘K 打开）。',
+                          icon: 'flip',
+                          enabled: state.db.prefs.enableFlashcardsReview !== false,
+                          onOpen: () => {
+                            actions.closeSettings();
+                            actions.openFlashcardsReview();
+                          },
+                        },
+                        {
+                          flag: 'showAiInSidebar',
                           name: 'Lumir AI 独立工作台入口',
-                          desc: '在左侧栏底座显示 Lumir AI 独立全页工作台入口（关闭后仍可随时用 ⌘J 在右侧伴随栏唤起）。',
-                          icon: 'sparkles' as IconName,
+                          desc: '在左侧栏「更多工具」显示 Lumir AI 独立全页工作台入口（关闭后仍可随时用顶栏 ✨ AI 或 ⌘J 唤起）。',
+                          icon: 'sparkles',
                           enabled: state.db.prefs.showAiInSidebar !== false,
                           onOpen: () => {
                             actions.closeSettings();
@@ -574,10 +855,10 @@ export function SettingsPage() {
                           },
                         },
                         {
-                          flag: 'enableDailyReview' as const,
+                          flag: 'enableDailyReview',
                           name: '每日复盘（12 周热力图）',
-                          desc: '开启后在侧栏底座扩展区出现「每日复盘」，展示 12 周记录热度图、连续天数统计与按日回看。',
-                          icon: 'calendar' as IconName,
+                          desc: '开启后在侧栏「更多工具」出现「每日复盘」，展示 12 周记录热度图、连续天数统计与按日回看。',
+                          icon: 'calendar',
                           enabled: state.db.prefs.enableDailyReview === true,
                           onOpen: () => {
                             actions.closeSettings();
@@ -585,17 +866,24 @@ export function SettingsPage() {
                           },
                         },
                         {
-                          flag: 'enableGraphView' as const,
+                          flag: 'enableGraphView',
                           name: '知识图谱（关系网络）',
-                          desc: '开启后在侧栏底座扩展区出现「知识图谱」，以 60fps 力导向网络浏览双链、白板连线与标签共现。',
-                          icon: 'graph' as IconName,
+                          desc: '开启后在侧栏「更多工具」出现「知识图谱」，以 60fps 力导向网络浏览双链、白板连线与标签共现。',
+                          icon: 'graph',
                           enabled: state.db.prefs.enableGraphView === true,
                           onOpen: () => {
                             actions.closeSettings();
                             actions.openGraphView();
                           },
                         },
-                      ] as const
+                      ] as Array<{
+                        flag: SidebarExtensionFlag;
+                        name: string;
+                        desc: string;
+                        icon: IconName;
+                        enabled: boolean;
+                        onOpen?: () => void;
+                      }>
                     ).map((ext) => (
                       <div key={ext.flag} className="flex items-center justify-between gap-4 px-3.5 py-3">
                         <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -617,7 +905,7 @@ export function SettingsPage() {
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                          {ext.enabled ? (
+                          {ext.enabled && ext.onOpen ? (
                             <Button variant="outline" size="xs" onClick={ext.onOpen}>
                               打开
                             </Button>
@@ -905,7 +1193,7 @@ export function SettingsPage() {
                 <div className="border-t border-line-soft pt-4">
                   <label htmlFor="settings-ai-instructions" className="block">
                     <span className="mb-1.5 flex items-center justify-between text-[12.5px] font-medium text-ink-800">
-                      <span>{concise ? '自定义偏好' : '自定义写作与回答偏好（Custom Instructions）'}</span>
+                      <span>{t(concise ? '自定义偏好' : '自定义写作与回答偏好', 'Custom Instructions')}</span>
                       <span className="font-mono text-[11px] text-ink-400">
                         {(ai.customInstructions ?? '').length}/600
                       </span>
@@ -928,6 +1216,129 @@ export function SettingsPage() {
                     同时作用于「Lumir AI 对话」与「文档内联 AI」。各模型提供方的 Key 与模型独立记忆，切换不丢失。
                   </p>
                 </div>
+
+                {/* 语义向量检索（Hybrid RAG） */}
+                {(() => {
+                  void embedState.tick;
+                  const vecStats = getVectorIndexStats(state.db, ai);
+                  const handleBuildIndex = async () => {
+                    setEmbedState((prev) => ({ ...prev, busy: true, message: '正在构建向量索引…', error: false }));
+                    try {
+                      const res = await indexCardsEmbeddings(state.db, ai, {
+                        onProgress: (done, total) => {
+                          setEmbedState((prev) => ({
+                            ...prev,
+                            message: `正在索引 ${done}/${total} 张卡片…`,
+                          }));
+                        },
+                      });
+                      setEmbedState((prev) => ({
+                        busy: false,
+                        message: `已完成：新增/更新 ${res.indexed} 张，跳过 ${res.skipped} 张（${res.model}）`,
+                        error: false,
+                        tick: prev.tick + 1,
+                      }));
+                    } catch (err) {
+                      setEmbedState((prev) => ({
+                        busy: false,
+                        message: err instanceof Error ? err.message : String(err),
+                        error: true,
+                        tick: prev.tick + 1,
+                      }));
+                    }
+                  };
+
+                  return (
+                    <div className="space-y-3 border-t border-line-soft pt-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[12.5px] font-medium text-ink-800">
+                            {t('语义向量检索（Hybrid RAG）', 'Semantic Vector Search (Hybrid RAG)')}
+                          </p>
+                          <p data-explain="" className="mt-0.5 text-[11.5px] text-ink-400">
+                            {t(
+                              '默认已启用离线 TF-IDF 概念向量；开启后叠加 OpenAI / Ollama 神经向量实现跨词语义联想。',
+                              'Offline TF-IDF works out of the box; enable to fuse OpenAI/Ollama embeddings.',
+                            )}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => actions.setAiPrefs({ embeddingEnabled: !ai.embeddingEnabled })}
+                          className={cn(
+                            'press h-6 shrink-0 rounded-full px-3 text-[11.5px] font-medium transition-colors',
+                            ai.embeddingEnabled
+                              ? 'bg-accent-600 text-white'
+                              : 'bg-paper-deep text-ink-600 hover:bg-black/[0.08]',
+                          )}
+                        >
+                          {ai.embeddingEnabled ? t('已开启', 'Enabled') : t('未开启', 'Off')}
+                        </button>
+                      </div>
+
+                      {ai.embeddingEnabled ? (
+                        <div className="space-y-2.5 rounded-xl border border-line bg-paper/55 p-3">
+                          <div className="grid gap-2.5 sm:grid-cols-2">
+                            <label className="block">
+                              <span className="mb-1 block text-[11px] font-medium text-ink-500">
+                                {t('Embedding 模型', 'Embedding Model')}
+                              </span>
+                              <input
+                                type="text"
+                                value={ai.embeddingModel ?? ''}
+                                placeholder={ai.mode === 'ollama' ? 'nomic-embed-text' : 'text-embedding-3-small'}
+                                onChange={(e) => actions.setAiPrefs({ embeddingModel: e.target.value })}
+                                className="h-8 w-full rounded-lg border border-line bg-surface px-2.5 font-mono text-[12px] text-ink-800 outline-none focus:border-accent-500"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="mb-1 block text-[11px] font-medium text-ink-500">
+                                {t('独立接口地址（可选，导出时自动剔除）', 'Custom Base URL (optional)')}
+                              </span>
+                              <input
+                                type="text"
+                                value={ai.embeddingBaseUrl ?? ''}
+                                placeholder={ai.mode === 'ollama' ? 'http://127.0.0.1:11434/v1' : '留空则复用当前对话接口'}
+                                onChange={(e) => actions.setAiPrefs({ embeddingBaseUrl: e.target.value })}
+                                className="h-8 w-full rounded-lg border border-line bg-surface px-2.5 font-mono text-[12px] text-ink-800 outline-none focus:border-accent-500"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <span className="font-mono text-[11px] text-ink-500">
+                              {vecStats.ready
+                                ? t(
+                                    `已索引 ${vecStats.indexedCards}/${vecStats.totalCards} 张（待更新 ${vecStats.staleCards}）`,
+                                    `Indexed ${vecStats.indexedCards}/${vecStats.totalCards} (${vecStats.staleCards} stale)`,
+                                  )
+                                : t(
+                                    '请先在上方切换至 OpenAI / Ollama，或填写独立兼容接口地址。',
+                                    'Select OpenAI / Ollama above or provide a custom endpoint.',
+                                  )}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={!vecStats.ready || embedState.busy}
+                              onClick={() => void handleBuildIndex()}
+                              className="press h-7 rounded-lg bg-ink-950 px-3 text-[11.5px] font-medium text-white hover:bg-ink-800 disabled:opacity-40"
+                            >
+                              {embedState.busy
+                                ? t('构建中…', 'Indexing…')
+                                : t('构建 / 刷新向量索引', 'Build / Refresh Index')}
+                            </button>
+                          </div>
+
+                          {embedState.message ? (
+                            <p className={cn('text-[11.5px]', embedState.error ? 'text-rose-600' : 'text-jade-700')}>
+                              {embedState.message}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
               </div>
             ) : null}
 
@@ -1042,12 +1453,30 @@ export function SettingsPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => actions.purgeCards([card.id])}
-                              title="彻底清除"
-                              aria-label={`彻底删除 ${cardLabel(card)}`}
-                              className="press grid h-7 w-7 place-items-center rounded-lg border border-line bg-surface text-ink-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                              onClick={() => {
+                                if (confirmPurgeId !== card.id) {
+                                  setConfirmPurgeId(card.id);
+                                  clearConfirmTimer();
+                                  confirmTimerRef.current = window.setTimeout(() => {
+                                    setConfirmPurgeId((cur) => (cur === card.id ? null : cur));
+                                  }, 8000);
+                                  return;
+                                }
+                                clearConfirmTimer();
+                                setConfirmPurgeId(null);
+                                actions.purgeCards([card.id]);
+                              }}
+                              title={confirmPurgeId === card.id ? '再点一次永久删除此卡片' : '彻底清除'}
+                              aria-label={confirmPurgeId === card.id ? `确认彻底删除 ${cardLabel(card)}` : `彻底删除 ${cardLabel(card)}`}
+                              className={cn(
+                                'press inline-flex h-7 items-center justify-center gap-1 rounded-lg border transition-colors',
+                                confirmPurgeId === card.id
+                                  ? 'border-rose-600 bg-rose-600 px-2 text-[11.5px] font-medium text-white'
+                                  : 'w-7 border-line bg-surface text-ink-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600',
+                              )}
                             >
                               <Icon name="trash" className="h-3.5 w-3.5" />
+                              {confirmPurgeId === card.id ? <span>确认删除</span> : null}
                             </button>
                           </div>
                         </article>
@@ -1061,7 +1490,7 @@ export function SettingsPage() {
             {section === 'storage' ? (
               <div className="space-y-5">
                 {/* 本地数据概览卡片 */}
-                <div className="grid grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   <div className="rounded-xl border border-line-soft bg-paper/65 px-3.5 py-2.5">
                     <p className="text-[11px] text-ink-400">卡片总数</p>
                     <p className="mt-1 font-mono text-[18px] font-semibold tabular-nums text-ink-950">
@@ -1228,7 +1657,7 @@ export function SettingsPage() {
                       <BrandMark className="h-5 w-5" />
                       <span>Lumir</span>
                     </span>
-                    <span className="font-mono text-[11px] text-ink-400">Desktop v1.0 · Schema v5</span>
+                    <span className="font-mono text-[11px] text-ink-400">Desktop v2.1.0 · Schema v5</span>
                   </div>
                   <p className="mt-1.5">
                     写一次、到处用的本地笔记与白板工作台。同一张卡片可在白板、导图、看板与 PDF 批注间同步复用，配合 Lumir AI 边看边写；所有数据仅存本机，断网可用。

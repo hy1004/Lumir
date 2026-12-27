@@ -16,12 +16,14 @@ import { selectCardTags, selectCardsByLibrary } from '@/domain/selectors';
 import { UNCATEGORIZED_LIB_ID } from '@/domain/types';
 import { dayKeyOfTimestamp, todayKey } from '@/lib/date';
 import { modShortcut } from '@/lib/platform';
+import { useI18n } from '@/i18n';
 
 type InboxFilter = 'all' | 'today' | 'tagged';
 type InboxSort = 'desc' | 'asc';
 
 export function InboxView() {
   const { state, actions } = useApp();
+  const { t } = useI18n();
   const [filter, setFilter] = useState<InboxFilter>('all');
   const [sortOrder, setSortOrder] = useState<InboxSort>('desc');
   const [triageMode, setTriageMode] = useState(false);
@@ -139,20 +141,20 @@ export function InboxView() {
 
   return (
     <section
-      aria-label="收集箱"
+      aria-label={t('收集箱', 'Inbox')}
       data-inbox-view="true"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
+      className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
     >
       {/* 页面局部选项栏（44px） */}
-      <div className="flex h-11 shrink-0 items-center border-b border-line-soft px-6">
+      <div className="flex h-11 shrink-0 items-center border-b border-line-soft px-3 @[560px]:px-6">
         <div className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <h1 className="shrink-0 text-[15.5px] font-semibold tracking-[-0.015em] text-ink-950">
-              收集箱
+              {t('收集箱', 'Inbox')}
             </h1>
             {allInboxCards.length > 0 ? (
               <span className="shrink-0 rounded-md bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-amber-800 ring-1 ring-amber-200/75">
-                {allInboxCards.length} 待归库
+                {t(`${allInboxCards.length} 待归库`, `${allInboxCards.length} to file`)}
               </span>
             ) : null}
 
@@ -161,9 +163,9 @@ export function InboxView() {
               <div className="ml-1 inline-flex items-center rounded-lg bg-black/[0.045] p-0.5 text-[11.5px]">
                 {(
                   [
-                    { id: 'all', label: '全部' },
-                    { id: 'today', label: '今日' },
-                    { id: 'tagged', label: '含标签' },
+                    { id: 'all', label: t('全部', 'All') },
+                    { id: 'today', label: t('今日', 'Today') },
+                    { id: 'tagged', label: t('含标签', 'Tagged') },
                   ] as const
                 ).map((item) => (
                   <button
@@ -200,7 +202,7 @@ export function InboxView() {
                     : 'border border-line bg-surface text-ink-700 hover:border-line-strong hover:text-ink-950',
                 )}
               >
-                <span>{triageMode ? '退出逐条整理' : '⚡ 逐条整理'}</span>
+                <span>{triageMode ? t('退出逐条整理', 'Exit Triage') : t('⚡ 逐条整理', '⚡ Triage')}</span>
               </button>
 
               <button
@@ -213,14 +215,14 @@ export function InboxView() {
                     : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-950',
                 )}
               >
-                {selectionActive ? '取消多选' : '多选'}
+                {selectionActive ? t('取消多选', 'Done') : t('多选', 'Select')}
               </button>
 
               <div ref={moreRef} className="relative">
                 <button
                   type="button"
                   onClick={() => setMoreOpen((prev) => !prev)}
-                  aria-label="收集箱更多操作"
+                  aria-label={t('收集箱更多操作', 'More inbox actions')}
                   aria-expanded={moreOpen}
                   className="press grid h-7 w-7 place-items-center rounded-md text-ink-500 hover:bg-black/[0.05] hover:text-ink-950"
                 >
@@ -241,7 +243,7 @@ export function InboxView() {
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                     >
                       <Icon name="clock" className="h-3.5 w-3.5 text-ink-400" />
-                      <span>{sortOrder === 'desc' ? '按最早创建正序' : '按最新创建倒序'}</span>
+                      <span>{sortOrder === 'desc' ? t('按最早创建正序', 'Oldest First') : t('按最新创建倒序', 'Newest First')}</span>
                     </button>
                     <div className="my-1 h-px bg-line-soft" />
                     <button
@@ -251,15 +253,17 @@ export function InboxView() {
                         setMoreOpen(false);
                         actions.openAiSheet({
                           scope: 'vault',
-                          initialPrompt:
+                          initialPrompt: t(
                             '请帮我逐条审阅收集箱里的待归库卡片，给出最合适的主库与文件夹归属提案。',
+                            'Please review my inbox cards and suggest the best library and folder for each one.',
+                          ),
                           autoSend: true,
                         });
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-accent-700 hover:bg-accent-50"
                     >
                       <Icon name="sparkles" className="h-3.5 w-3.5 text-accent-600" />
-                      <span>用 Lumir AI 生成归库提案</span>
+                      <span>{t('用 Lumir AI 生成归库提案', 'AI Filing Suggestions')}</span>
                     </button>
                   </div>
                 ) : null}
@@ -270,7 +274,7 @@ export function InboxView() {
       </div>
 
       {/* 卡片列表区 */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-5 @[560px]:px-6">
         <div className="mx-auto max-w-[780px] space-y-2.5 animate-view-in">
           {visibleCards.length === 0 ? (
             <div className="py-20 text-center">
@@ -278,12 +282,15 @@ export function InboxView() {
                 <Icon name="check" className="h-6 w-6" strokeWidth={2.4} />
               </div>
               <h2 className="mt-3 text-[15px] font-semibold text-ink-950">
-                {allInboxCards.length === 0 ? '收集箱已清空' : '当前筛选下无待归库卡片'}
+                {allInboxCards.length === 0 ? t('收集箱已清空', 'Inbox Zero') : t('当前筛选下无待归库卡片', 'No matching inbox cards')}
               </h2>
               <p className="mt-1 text-[12.5px] text-ink-400">
                 {allInboxCards.length === 0
-                  ? `所有碎片都已各归其位。随时按 ${modShortcut('N')} 记下新想法。`
-                  : '可以切回「全部」查看其余待归库记录。'}
+                  ? t(
+                      `所有碎片都已各归其位。随时按 ${modShortcut('N')} 记下新想法。`,
+                      `Everything is filed. Press ${modShortcut('N')} anytime to capture a new note.`,
+                    )
+                  : t('可以切回「全部」查看其余待归库记录。', 'Switch back to All to view remaining inbox items.')}
               </p>
               {filter !== 'all' ? (
                 <button
@@ -291,7 +298,7 @@ export function InboxView() {
                   onClick={() => setFilter('all')}
                   className="press mt-3 inline-flex h-7 items-center rounded-md border border-line bg-surface px-3 text-[12px] font-medium text-ink-700 hover:border-line-strong"
                 >
-                  查看全部收集箱
+                  {t('查看全部收集箱', 'Show All Inbox')}
                 </button>
               ) : null}
             </div>

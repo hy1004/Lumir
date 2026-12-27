@@ -36,6 +36,8 @@ export interface CustomCardTemplateExport {
 export interface TemplateValidationResult {
   valid: boolean;
   errors: string[];
+  /** 每个输入参数按下标对应的校验错误（若有） */
+  inputErrors: Record<number, string>;
   /** 每个输出项按下标对应的公式错误（若有） */
   outputErrors: Record<number, string>;
 }
@@ -198,6 +200,7 @@ export function defaultStateForFormula(formula: FormulaCalculatorConfig): Record
 /** 校验公式配置和每一个输出公式（使用 safeFormula 预跑）。 */
 export function validateFormulaConfig(formula: FormulaCalculatorConfig): TemplateValidationResult {
   const errors: string[] = [];
+  const inputErrors: Record<number, string> = {};
   const outputErrors: Record<number, string> = {};
 
   if (!Array.isArray(formula.inputs) || formula.inputs.length === 0) {
@@ -216,24 +219,32 @@ export function validateFormulaConfig(formula: FormulaCalculatorConfig): Templat
   const sampleVars: Record<string, number> = Object.create(null);
   const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+  const recordInputError = (idx: number, msg: string) => {
+    inputErrors[idx] = inputErrors[idx] ? `${inputErrors[idx]}；${msg}` : msg;
+    errors.push(msg);
+  };
+
   for (let i = 0; i < (formula.inputs?.length ?? 0); i += 1) {
     const input = formula.inputs[i];
     const key = input.key.trim();
     if (!IDENTIFIER_RE.test(key) || RESERVED_KEYS.has(key)) {
-      errors.push(`第 ${i + 1} 个参数变量名「${key || '空'}」无效（仅支持字母、数字、下划线且不能以数字或保留关键字开头）`);
+      recordInputError(
+        i,
+        `第 ${i + 1} 个参数变量名「${key || '空'}」无效（仅支持字母、数字、下划线且不能以数字或保留关键字开头）`,
+      );
     } else if (seenKeys.has(key)) {
-      errors.push(`参数变量名「${key}」重复`);
+      recordInputError(i, `参数变量名「${key}」重复`);
     } else {
       seenKeys.add(key);
     }
     if (!input.label.trim()) {
-      errors.push(`第 ${i + 1} 个参数缺少显示名称`);
+      recordInputError(i, `第 ${i + 1} 个参数缺少显示名称`);
     }
     if (!Number.isFinite(input.min) || !Number.isFinite(input.max) || input.min >= input.max) {
-      errors.push(`参数「${input.label || key}」的最小值必须小于最大值`);
+      recordInputError(i, `参数「${input.label || key}」的最小值必须小于最大值`);
     }
     if (!Number.isFinite(input.step) || input.step <= 0) {
-      errors.push(`参数「${input.label || key}」的步长必须大于 0`);
+      recordInputError(i, `参数「${input.label || key}」的步长必须大于 0`);
     }
     sampleVars[key] = Number.isFinite(input.defaultValue) ? input.defaultValue : input.min;
   }
@@ -241,11 +252,19 @@ export function validateFormulaConfig(formula: FormulaCalculatorConfig): Templat
   for (let i = 0; i < (formula.outputs?.length ?? 0); i += 1) {
     const out = formula.outputs[i];
     if (!out.label.trim()) {
+      const msg = '指标名称不能为空';
+      outputErrors[i] = outputErrors[i] ? `${outputErrors[i]}；${msg}` : msg;
       errors.push(`第 ${i + 1} 个输出指标缺少名称`);
     }
     const expr = out.formula.trim();
     if (!expr) {
       const msg = '公式不能为空';
+      outputErrors[i] = outputErrors[i] ? `${outputErrors[i]}；${msg}` : msg;
+      errors.push(`输出「${out.label || `#${i + 1}`}」：${msg}`);
+      continue;
+    }
+    if (/\b(?:__proto__|constructor|prototype)\b/.test(expr)) {
+      const msg = '公式不能包含保留关键字';
       outputErrors[i] = msg;
       errors.push(`输出「${out.label || `#${i + 1}`}」：${msg}`);
       continue;
@@ -262,6 +281,7 @@ export function validateFormulaConfig(formula: FormulaCalculatorConfig): Templat
   return {
     valid: errors.length === 0,
     errors,
+    inputErrors,
     outputErrors,
   };
 }
@@ -277,6 +297,7 @@ export function validateCustomCardTemplate(
   return {
     valid: errors.length === 0,
     errors,
+    inputErrors: formulaRes.inputErrors,
     outputErrors: formulaRes.outputErrors,
   };
 }

@@ -19,6 +19,127 @@ const MAX_ROTATING_BACKUPS: usize = 12;
 const MAX_ASSET_ID_LEN: usize = 128;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static VAULT_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static LAST_DB_FINGERPRINT: OnceLock<Mutex<Option<DbDiskTracker>>> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+struct DbDiskTracker {
+    path: PathBuf,
+    mtime_ms: u64,
+    size_bytes: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalDbChange {
+    pub changed: bool,
+    pub disk_sha256: Option<String>,
+    pub modified_at: u64,
+    pub size_bytes: u64,
+}
+
+fn lock_db_tracker() -> std::sync::MutexGuard<'static, Option<DbDiskTracker>> {
+    LAST_DB_FINGERPRINT
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn file_mtime_ms(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn record_app_db_snapshot_with_tracker(
+    tracker: &mut Option<DbDiskTracker>,
+    db_path: &Path,
+    raw_bytes: &[u8],
+) {
+    let (mtime_ms, size_bytes) = match fs::metadata(db_path) {
+        Ok(meta) => (file_mtime_ms(&meta), meta.len()),
+        Err(_) => (0, raw_bytes.len() as u64),
+    };
+    *tracker = Some(DbDiskTracker {
+        path: db_path.to_path_buf(),
+        mtime_ms,
+        size_bytes,
+        sha256: sha256_hex(raw_bytes),
+    });
+}
+
+pub fn record_app_db_snapshot(db_path: &Path, raw_bytes: &[u8]) {
+    let mut guard = lock_db_tracker();
+    record_app_db_snapshot_with_tracker(&mut guard, db_path, raw_bytes);
+}
+
+fn check_external_db_change_with_tracker(
+    tracker: &mut Option<DbDiskTracker>,
+    db_path: &Path,
+) -> ExternalDbChange {
+    let Ok(meta) = fs::metadata(db_path) else {
+        return ExternalDbChange {
+            changed: false,
+            disk_sha256: None,
+            modified_at: 0,
+            size_bytes: 0,
+        };
+    };
+    let mtime_ms = file_mtime_ms(&meta);
+    let size_bytes = meta.len();
+
+    // 快速路径：路径 + 修改时间 + 文件大小完全一致，零磁盘读取
+    if let Some(ref prev) = tracker {
+        if prev.path == db_path && prev.mtime_ms == mtime_ms && prev.size_bytes == size_bytes {
+            return ExternalDbChange {
+                changed: false,
+                disk_sha256: None,
+                modified_at: mtime_ms,
+                size_bytes,
+            };
+        }
+    }
+
+    // 慢速路径：元数据变化后读取内容并校验 SHA-256 与合法 JSON（防止网盘写入半成品触发误重载）
+    let Ok(bytes) = fs::read(db_path) else {
+        return ExternalDbChange {
+            changed: false,
+            disk_sha256: None,
+            modified_at: mtime_ms,
+            size_bytes,
+        };
+    };
+    let disk_sha = sha256_hex(&bytes);
+    if let Some(ref mut prev) = tracker {
+        if prev.path == db_path && prev.sha256 == disk_sha {
+            prev.mtime_ms = mtime_ms;
+            prev.size_bytes = size_bytes;
+            return ExternalDbChange {
+                changed: false,
+                disk_sha256: Some(disk_sha),
+                modified_at: mtime_ms,
+                size_bytes,
+            };
+        }
+    }
+    if serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
+        return ExternalDbChange {
+            changed: false,
+            disk_sha256: None,
+            modified_at: mtime_ms,
+            size_bytes,
+        };
+    }
+
+    ExternalDbChange {
+        changed: true,
+        disk_sha256: Some(disk_sha),
+        modified_at: mtime_ms,
+        size_bytes,
+    }
+}
 
 fn lock_vault_io() -> std::sync::MutexGuard<'static, ()> {
     VAULT_IO_LOCK
@@ -33,7 +154,7 @@ pub struct VaultBackupInfo {
     pub file_name: String,
     pub size_bytes: u64,
     pub modified_at: u64,
-    /// "hourly" | "conflict" | "pre-pull" | "other"
+    /// "hourly" | "conflict" | "pre-pull" | "external" | "other"
     pub kind: String,
 }
 
@@ -343,6 +464,36 @@ fn local_ai_prefs_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("无法获取应用配置目录: {}", e))?;
     fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败: {}", e))?;
     Ok(dir.join(LOCAL_AI_PREFS_FILE))
+}
+
+fn sync_base_path(app: &AppHandle, vault_root: &Path) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("无法获取应用配置目录: {}", e))?;
+    let canon = fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_path_buf());
+    let norm = strip_windows_verbatim_prefix(canon)
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    let hash16: String = sha256_hex(norm.as_bytes()).chars().take(16).collect();
+    let cache_dir = dir.join("sync-cache").join(hash16);
+    fs::create_dir_all(&cache_dir).map_err(|e| format!("创建同步基准目录失败: {}", e))?;
+    Ok(cache_dir.join("sync-base.json"))
+}
+
+pub fn read_sync_base_for_root(app: &AppHandle, vault_root: &Path) -> Option<String> {
+    let path = sync_base_path(app, vault_root).ok()?;
+    fs::read_to_string(path).ok()
+}
+
+pub fn write_sync_base_for_root(
+    app: &AppHandle,
+    vault_root: &Path,
+    db_bytes: &[u8],
+) -> Result<(), String> {
+    let path = sync_base_path(app, vault_root)?;
+    atomic_write(&path, db_bytes)
 }
 
 pub fn load_vault_config(app: &AppHandle) -> VaultLocalConfig {
@@ -676,6 +827,8 @@ pub async fn vault_load_db(app: AppHandle) -> Result<Option<serde_json::Value>, 
         }
 
         let raw = fs::read_to_string(&db_path).map_err(|e| format!("读取 db.json 失败: {}", e))?;
+        // 记录磁盘原始字节指纹（合并本机 AI 凭据之前），供外部网盘变动检测比对
+        record_app_db_snapshot(&db_path, raw.as_bytes());
         let mut parsed: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| format!("解析 db.json 失败: {}", e))?;
 
@@ -719,6 +872,7 @@ pub async fn vault_save_db(
         let db_path = meta_dir.join("db.json");
 
         atomic_write(&db_path, db_json.as_bytes())?;
+        record_app_db_snapshot(&db_path, db_json.as_bytes());
         rotate_backup(&meta_dir, db_json.as_bytes());
 
         if let Some(ai_json) = local_ai_json {
@@ -1099,6 +1253,8 @@ pub fn list_backups_in_dir(backups_dir: &Path) -> Vec<VaultBackupInfo> {
             "conflict"
         } else if name.starts_with("db.pre-pull.") {
             "pre-pull"
+        } else if name.starts_with("db.external.") {
+            "external"
         } else if name.starts_with("db-h") {
             "hourly"
         } else {
@@ -1141,6 +1297,61 @@ pub async fn vault_read_backup(app: AppHandle, file_name: String) -> Result<Stri
     })
     .await
     .map_err(|e| format!("读取备份文件异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn vault_read_sync_base(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = require_vault_root(&app)?;
+        Ok(read_sync_base_for_root(&app, &root))
+    })
+    .await
+    .map_err(|e| format!("读取同步基准异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn vault_write_sync_base(app: AppHandle, db_json: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = require_vault_root(&app)?;
+        write_sync_base_for_root(&app, &root, db_json.as_bytes())
+    })
+    .await
+    .map_err(|e| format!("写入同步基准异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn vault_check_external_change(app: AppHandle) -> Result<ExternalDbChange, String> {
+    if crate::webdav::is_sync_in_progress() {
+        return Ok(ExternalDbChange {
+            changed: false,
+            disk_sha256: None,
+            modified_at: 0,
+            size_bytes: 0,
+        });
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _io_guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let db_path = root.join(".lumir").join("db.json");
+        let mut tracker = lock_db_tracker();
+        Ok(check_external_db_change_with_tracker(&mut tracker, &db_path))
+    })
+    .await
+    .map_err(|e| format!("检测外部变更异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn vault_save_external_backup(app: AppHandle, db_json: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _io_guard = lock_vault_io();
+        let root = require_vault_root(&app)?;
+        let file_name = format!("db.external.{}.json", now_millis());
+        let backup_path = root.join(".lumir").join("backups").join(&file_name);
+        atomic_write(&backup_path, db_json.as_bytes())?;
+        Ok(file_name)
+    })
+    .await
+    .map_err(|e| format!("保存外部变更快照异常: {}", e))?
 }
 
 #[cfg(test)]
@@ -1391,5 +1602,41 @@ mod tests {
                 PathBuf::from(r"D:\Vault")
             );
         }
+    }
+
+    #[test]
+    fn external_change_tracker_fast_path_and_detection() {
+        let root = temp_test_dir("ext_watch");
+        ensure_vault_layout(&root).unwrap();
+        let db_path = root.join(".lumir").join("db.json");
+        let v1 = br#"{"schemaVersion":5,"cards":[]}"#;
+        atomic_write(&db_path, v1).unwrap();
+
+        let mut tracker = None;
+        record_app_db_snapshot_with_tracker(&mut tracker, &db_path, v1);
+
+        // Same file: no change
+        let r0 = check_external_db_change_with_tracker(&mut tracker, &db_path);
+        assert!(!r0.changed);
+
+        // Partial/corrupt JSON (e.g. cloud drive mid-sync): safely ignored without updating tracker
+        let corrupt = br#"{"schemaVersion":5,"cards":["#;
+        atomic_write(&db_path, corrupt).unwrap();
+        let r_corrupt = check_external_db_change_with_tracker(&mut tracker, &db_path);
+        assert!(!r_corrupt.changed);
+
+        // Valid external edit: detected cleanly
+        let v2 = br#"{"schemaVersion":5,"cards":[{"id":"crd_ext"}]}"#;
+        atomic_write(&db_path, v2).unwrap();
+        let r_ext = check_external_db_change_with_tracker(&mut tracker, &db_path);
+        assert!(r_ext.changed);
+        assert_eq!(r_ext.disk_sha256.as_deref(), Some(sha256_hex(v2).as_str()));
+
+        // After app records the new snapshot, it no longer re-triggers
+        record_app_db_snapshot_with_tracker(&mut tracker, &db_path, v2);
+        let r_after = check_external_db_change_with_tracker(&mut tracker, &db_path);
+        assert!(!r_after.changed);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

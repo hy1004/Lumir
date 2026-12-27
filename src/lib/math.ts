@@ -61,11 +61,11 @@ function isEscaped(source: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
-/** 扫描 `$ ... $` 的闭合位置；严格避开货币金额（`$5 and $10`、`$5-$10`、`$100`）与换行跨段。 */
+/** 扫描 `$ ... $` 的闭合位置；支持 `$ x^2 $` 内侧空格，同时严格避开货币金额（`$5 and $10`、`$5-$10`、`$100`、`$ 5 and $ 10`）与换行跨段。 */
 function findClosingSingleDollar(source: string, openIndex: number): number {
   const next = source[openIndex + 1];
-  // 紧跟空白、换行或另一个 `$` 都不是行内单 `$` 公式
-  if (!next || /[\s$]/.test(next)) return -1;
+  // 紧跟换行或另一个 `$` 都不是行内单 `$` 公式
+  if (!next || next === '\n' || next === '\r' || next === '$') return -1;
 
   for (let i = openIndex + 1; i < source.length; i += 1) {
     const ch = source[i];
@@ -75,23 +75,50 @@ function findClosingSingleDollar(source: string, openIndex: number): number {
       continue;
     }
     if (ch === '$') {
-      const prev = source[i - 1];
-      // 闭合 `$` 前不能是空白
-      if (!prev || /\s/.test(prev)) return -1;
+      const inner = source.slice(openIndex + 1, i);
+      const trimmed = inner.trim();
+      if (!trimmed) return -1;
+
       // 闭合 `$` 后不能紧跟 `$`（避免吞掉 `$$`）或数字（避免 `$5-$10`）
       const after = source[i + 1];
       if (after === '$' || (after !== undefined && /[0-9]/.test(after))) {
         return -1;
       }
+
+      const hasOuterWhitespace = inner !== trimmed;
+      if (hasOuterWhitespace) {
+        // 允许 `$ x^2 $`、`$ E = mc^2 $`、`$ \alpha $`，但拦截 `$ 5 and $ 10` 或普通带空格货币描述
+        if (/^\d/.test(trimmed)) return -1;
+        const looksMathWithPadding =
+          trimmed.includes('\\') ||
+          /[=<>^_+\-*/|{}()[\]]/.test(trimmed) ||
+          /^[A-Za-zα-ωΑ-Ω][A-Za-z0-9']*$/.test(trimmed);
+        if (!looksMathWithPadding) return -1;
+      }
+
+      // 防 `$5-$10` 实时键入阶段误判：纯数字后仅紧跟连字符/运算符（如 `5-`）尚未完结，不当作行内公式
+      if (/^\d+(?:\.\d+)?\s*[-–—~+*/]$/.test(trimmed)) {
+        return -1;
+      }
+
       // 防中文无空格货币误伤（如 `价格$50起，折合$人民币`）：含裸中文且既无 LaTeX 命令也无数学运算符时视为普通文本
-      const inner = source.slice(openIndex + 1, i);
       if (
-        /[\u4e00-\u9fff]/.test(inner) &&
-        !inner.includes('\\') &&
-        !/[=<>^_+\-*/|{}]/.test(inner)
+        /[\u4e00-\u9fff]/.test(trimmed) &&
+        !trimmed.includes('\\') &&
+        !/[=<>^_+\-*/|{}]/.test(trimmed)
       ) {
         return -1;
       }
+
+      // 防 `$5 and $10` 无内侧空格货币误伤：纯数字开头且含空格/英文词
+      if (/^\d+(?:\.\d+)?(?:\s+[A-Za-z]+|\s*$)/.test(trimmed) && i + 1 < source.length) {
+        const tail = source.slice(i + 1);
+        if (/^\d/.test(tail)) return -1;
+      }
+      if (/^\d+(?:\.\d+)?\s+[a-zA-Z]/.test(trimmed)) {
+        return -1;
+      }
+
       return i;
     }
   }
@@ -160,8 +187,8 @@ export function matchMathAt(
   if (ch === '$') {
     const close = findClosingSingleDollar(source, index);
     if (close > index + 1) {
-      const inner = source.slice(index + 1, close);
-      if (inner.trim()) return { kind: 'inline', content: inner, end: close + 1 };
+      const inner = source.slice(index + 1, close).trim();
+      if (inner) return { kind: 'inline', content: inner, end: close + 1 };
     }
   }
 
@@ -275,8 +302,8 @@ export function splitMathSegments(source: string, options?: { skipInlineCode?: b
     if (ch === '$' && !isEscaped(source, i)) {
       const close = findClosingSingleDollar(source, i);
       if (close > i + 1) {
-        const inner = source.slice(i + 1, close);
-        if (inner.trim()) {
+        const inner = source.slice(i + 1, close).trim();
+        if (inner) {
           flushText(i);
           const end = close + 1;
           segments.push({
@@ -397,4 +424,37 @@ export function renderKatexHtml(latex: string, displayMode = false): RenderedMat
   }
   renderCache.set(cacheKey, result);
   return result;
+}
+
+/**
+ * 截断含数学公式的预览文本时，使用真实词法分析 `splitMathSegments` 避免把货币 `$` 误计入奇偶性
+ * 或从 `$...$` 公式中间劈断导致暴露半截 LaTeX 源码。
+ */
+export function truncatePreservingMath(text: string, maxLen: number): string {
+  if (!text || text.length <= maxLen) return text;
+  const segments = splitMathSegments(text, { skipInlineCode: true });
+  let out = '';
+  for (const seg of segments) {
+    if (out.length >= maxLen) break;
+    const remaining = maxLen - out.length;
+    if (seg.kind === 'text') {
+      if (seg.raw.length <= remaining) {
+        out += seg.raw;
+      } else {
+        out += seg.raw.slice(0, remaining);
+        break;
+      }
+      continue;
+    }
+    if (seg.raw.length <= remaining || seg.raw.length <= 220) {
+      out += seg.raw;
+      if (seg.raw.length > remaining) break;
+    } else {
+      if (!out.trim()) {
+        out = seg.kind === 'display' ? '[公式]' : seg.raw.slice(0, 0) || '[公式]';
+      }
+      break;
+    }
+  }
+  return out.trimEnd();
 }

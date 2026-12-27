@@ -29,12 +29,13 @@ export interface CardShelfDropDetail {
   handled: boolean;
 }
 
-type ShelfTab = 'unmounted' | 'inbox' | 'cross';
+type ShelfTab = 'unmounted' | 'all' | 'inbox' | 'cross';
 
 const TAB_LABELS: Array<{ value: ShelfTab; label: string }> = [
-  { value: 'unmounted', label: '本库未上板' },
-  { value: 'inbox', label: '未归类' },
-  { value: 'cross', label: '跨库引用' },
+  { value: 'unmounted', label: '未上板' },
+  { value: 'all', label: '本库全部' },
+  { value: 'inbox', label: '收集箱' },
+  { value: 'cross', label: '跨库' },
 ];
 
 const SHELF_INITIAL_LIMIT = 60;
@@ -89,30 +90,37 @@ function CardShelfInner() {
   }, [tab, filter]);
 
   const view = context ? selectView(state.db, context.viewId) : undefined;
-  const mountedCardIds = useMemo(() => {
-    if (!view) return new Set<string>();
-    return new Set(selectViewCards(state.db, view.id).map((entry) => entry.card.id));
+  const mountedItemByCardId = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!view) return map;
+    for (const entry of selectViewCards(state.db, view.id)) {
+      if (!map.has(entry.card.id)) map.set(entry.card.id, entry.item.id);
+    }
+    return map;
   }, [state.db, view]);
 
   const buckets = useMemo(() => {
     if (!view) {
-      return { unmounted: [] as Card[], inbox: [] as Card[], cross: [] as Card[] };
+      return { unmounted: [] as Card[], all: [] as Card[], inbox: [] as Card[], cross: [] as Card[] };
     }
     const visible = selectVisibleCards(state.db).sort((a, b) => {
       if (a.capturedDate !== b.capturedDate) return a.capturedDate < b.capturedDate ? 1 : -1;
       return b.createdAt - a.createdAt;
     });
     const unmounted: Card[] = [];
+    const all: Card[] = [];
     const inbox: Card[] = [];
     const cross: Card[] = [];
     for (const card of visible) {
-      if (mountedCardIds.has(card.id)) continue;
+      const isMounted = mountedItemByCardId.has(card.id);
+      if (card.libraryId === view.libraryId) all.push(card);
+      if (isMounted) continue;
       if (card.libraryId === UNCATEGORIZED_LIB_ID) inbox.push(card);
       else if (card.libraryId === view.libraryId) unmounted.push(card);
       else cross.push(card);
     }
-    return { unmounted, inbox, cross };
-  }, [state.db, view, mountedCardIds]);
+    return { unmounted, all, inbox, cross };
+  }, [state.db, view, mountedItemByCardId]);
 
   const filteredList = useMemo(() => {
     const base = buckets[tab];
@@ -130,6 +138,7 @@ function CardShelfInner() {
   const currentLibrary = selectLibrary(state.db, view.libraryId);
   const counts: Record<ShelfTab, number> = {
     unmounted: buckets.unmounted.length,
+    all: buckets.all.length,
     inbox: buckets.inbox.length,
     cross: buckets.cross.length,
   };
@@ -344,22 +353,27 @@ function CardShelfInner() {
               {filter.trim()
                 ? `没有匹配「${filter.trim()}」的卡片`
                 : tab === 'inbox'
-                  ? '待归库已清空；新记的碎片会先落到这里。'
+                  ? '收集箱已清空；新记的碎片会先落到这里。'
                   : tab === 'cross'
                     ? '其他主库的卡片会出现在这里，拖进来即形成跨库软引用。'
                     : `「${currentLibrary?.title ?? view.title}」的卡片都已在这张视图里了。`}
             </p>
           ) : (
             <>
-              {filteredList.slice(0, renderLimit).map((card) => (
+              {filteredList.slice(0, renderLimit).map((card) => {
+                const mountedItemId = mountedItemByCardId.get(card.id);
+                return (
               <div
                 key={card.id}
-                onPointerDown={(event) => beginDrag(event, card.id)}
+                onPointerDown={(event) => {
+                  if (!mountedItemId) beginDrag(event, card.id);
+                }}
                 onPointerMove={moveDrag}
                 onPointerUp={endDrag}
                 onPointerCancel={cancelDrag}
                 className={cn(
-                  'group/item cursor-grab select-none active:cursor-grabbing',
+                  'group/item select-none',
+                  mountedItemId ? 'cursor-default' : 'cursor-grab active:cursor-grabbing',
                   drag?.cardId === card.id && 'opacity-40',
                 )}
               >
@@ -369,23 +383,45 @@ function CardShelfInner() {
                   showDate={false}
                   onClick={() => actions.openEditor(card.id, 'peek')}
                   footer={
-                    <button
-                      type="button"
-                      data-no-drag
-                      aria-label={`把「${cardLabel(card)}」放入画布`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        flyAndInsert(card, event);
-                      }}
-                      className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-paper px-2 text-[11px] font-medium text-ink-600 transition-colors hover:border-accent-300 hover:bg-accent-50 hover:text-accent-700"
-                    >
-                      <Icon name="plus" className="h-3 w-3" />
-                      放入
-                    </button>
+                    mountedItemId ? (
+                      <div className="flex items-center gap-1">
+                        <span className="inline-flex h-5 items-center rounded-full bg-emerald-500/12 px-2 text-[10.5px] font-medium text-emerald-700">
+                          已在画布
+                        </span>
+                        {view.viewType === 'board' ? (
+                          <button
+                            type="button"
+                            data-no-drag
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              actions.setActiveBoardItem(mountedItemId);
+                            }}
+                            className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-paper px-1.5 text-[11px] font-medium text-ink-600 hover:border-accent-300 hover:bg-accent-50 hover:text-accent-700"
+                          >
+                            定位
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        data-no-drag
+                        aria-label={`把「${cardLabel(card)}」放入画布`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          flyAndInsert(card, event);
+                        }}
+                        className="press inline-flex h-6 items-center gap-1 rounded-md border border-line bg-paper px-2 text-[11px] font-medium text-ink-600 transition-colors hover:border-accent-300 hover:bg-accent-50 hover:text-accent-700"
+                      >
+                        <Icon name="plus" className="h-3 w-3" />
+                        放入
+                      </button>
+                    )
                   }
                 />
               </div>
-              ))}
+                );
+              })}
               {filteredList.length > renderLimit ? (
                 <button
                   type="button"
@@ -401,7 +437,7 @@ function CardShelfInner() {
 
         <footer className="shrink-0 border-t border-line-soft bg-paper/55 px-3.5 py-2 text-[11px] leading-4 text-ink-400">
           {tab === 'inbox'
-            ? '整理即归库：未归类卡片放入后自动归入当前主库（可撤销）'
+            ? '整理即归库：收集箱卡片放入后自动归入当前主库（可撤销）'
             : tab === 'cross'
               ? '跨库引用不复制内容：改一处，所有视图同步'
               : '卡片内容只有一份，放入后只新增投影位置'}

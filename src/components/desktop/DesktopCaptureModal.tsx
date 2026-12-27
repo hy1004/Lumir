@@ -7,9 +7,11 @@
 import { useApp } from '@/app/store';
 import { CaptureBar } from '@/components/CaptureBar';
 import { Icon } from '@/components/Icon';
+import { useI18n } from '@/i18n';
 
 export function DesktopCaptureModal() {
   const { state, actions } = useApp();
+  const { t } = useI18n();
   const open = state.ui.captureSheetOpen;
 
   if (!open) return null;
@@ -20,7 +22,7 @@ export function DesktopCaptureModal() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="随手记"
+      aria-label={t('随手记', 'Quick Capture')}
       data-desktop-capture-modal="true"
       className="fixed inset-0 z-[80] flex items-start justify-center pt-[min(12vh,108px)]"
     >
@@ -33,15 +35,17 @@ export function DesktopCaptureModal() {
         <div className="flex h-11 shrink-0 items-center justify-between border-b border-line-soft bg-paper/60 px-4">
           <div className="flex min-w-0 items-center gap-2 text-caption text-ink-500">
             <Icon name="edit" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-            <span className="shrink-0 font-semibold text-ink-800">随手记</span>
+            <span className="shrink-0 font-semibold text-ink-800">{t('随手记', 'Quick Capture')}</span>
             <span className="text-ink-300">·</span>
-            <span className="truncate text-micro text-ink-400">支持 #标题 / - 列表 / - [ ] 待办 / #标签</span>
+            <span className="truncate text-micro text-ink-400">
+              {t('支持 #标题 / - 列表 / - [ ] 待办 / #标签', 'Supports # heading, - list, - [ ] todo, #tag')}
+            </span>
           </div>
           <button
             type="button"
             onClick={close}
-            aria-label="关闭随手记"
-            title="关闭 (Esc)"
+            aria-label={t('关闭随手记', 'Close Quick Capture')}
+            title={t('关闭 (Esc)', 'Close (Esc)')}
             className="press grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 hover:bg-black/[0.05] hover:text-ink-800"
           >
             <Icon name="close" className="h-4 w-4" />

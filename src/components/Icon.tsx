@@ -346,6 +346,28 @@ const ICONS = {
       <path d="M18 8v5a6 6 0 01-12 0V8h12z" />
     </>
   ),
+  /* 上下分屏 */
+  rows: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 12h18" />
+    </>
+  ),
+  /* 双向互换 */
+  swap: (
+    <>
+      <path d="M7 7h12l-3-3M17 17H5l3 3" />
+      <path d="M19 7l-3 3M5 17l3-3" />
+    </>
+  ),
+  /* 语言切换地球仪 */
+  globe: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3.6 9h16.8M3.6 15h16.8" />
+      <path d="M12 3a13.5 13.5 0 010 18 13.5 13.5 0 010-18z" />
+    </>
+  ),
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof ICONS;

@@ -11,6 +11,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, type LibraryHubTab } from '@/app/store';
 import { useScrollMemory } from '@/app/scrollMemory';
 import { CardView } from '@/components/cards/CardView';
+import { DatabaseTableView } from '@/components/desktop/DatabaseTableView';
+import { CalendarView } from '@/components/desktop/CalendarView';
 import { InteractiveWidget } from '@/components/cards/widgets';
 import { Icon } from '@/components/Icon';
 import { EmptyState, cn } from '@/components/ui';
@@ -30,7 +32,6 @@ import {
 import { safeImageSrc } from '@/domain/richdoc';
 import {
   LIBRARY_ICONS,
-  VIEW_TYPE_LABELS,
   cardLabel,
   isInteractiveCard,
   isNoteCard,
@@ -40,6 +41,7 @@ import {
 } from '@/domain/types';
 import { getActiveWidgetPresets } from '@/modules/registry';
 import { formatReadableDate, todayKey } from '@/lib/date';
+import { useI18n } from '@/i18n';
 
 const VIEW_BADGE_TONE: Record<ViewType, string> = {
   board: 'bg-accent-50 text-accent-600',
@@ -63,10 +65,6 @@ function findFirstImageInBlocks(blocks: readonly RichBlock[]): string | null {
   return null;
 }
 
-function dayHeading(dateKey: string, today: string): string {
-  return formatReadableDate(dateKey, today);
-}
-
 export interface LibraryHubViewProps {
   libraryId: string;
   folderId?: string | null;
@@ -75,6 +73,7 @@ export interface LibraryHubViewProps {
 
 export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubViewProps) {
   const { state, actions } = useApp();
+  const { lang, t, viewType } = useI18n();
   const library = selectLibrary(state.db, libraryId);
 
   const [renaming, setRenaming] = useState(false);
@@ -87,6 +86,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
   const [tagFilter, setTagFilter] = useState<string>('');
   const [sortBy, setSortBy] = useState<'updated' | 'created' | 'title'>('updated');
   const [density, setDensity] = useState<'comfortable' | 'compact'>('comfortable');
+  const [notesMode, setNotesMode] = useState<'stream' | 'table' | 'board' | 'calendar'>('stream');
   const [viewTypeFilter, setViewTypeFilter] = useState<ViewType | 'all'>('all');
   const [assetFilter, setAssetFilter] = useState<'all' | 'pdf' | 'interactive' | 'image'>('all');
 
@@ -174,7 +174,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
     for (const c of flatAll) {
       if (!isNoteCard(c)) continue;
       const matches = c.payload.text.matchAll(
-        /(?:^|[\s\u3000])#([\p{L}\p{N}_-]{1,24})(?=$|[\s\u3000,，。!?！？;；:：、)\]}】])/gu,
+        /(?:^|[\s\u3000])#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+){0,3})(?=$|[\s\u3000,，。!?！？;；:：、)\]}】])/gu,
       );
       const seen = new Set<string>();
       for (const m of matches) {
@@ -266,7 +266,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
     }
     const first = pinnedCards[0] ?? dayGroups[0]?.cards[0];
     if (first) actions.startSelection(first.id);
-    else actions.issueToast('当前主库暂无可勾选的笔记');
+    else actions.issueToast(t('当前主库暂无可勾选的笔记', 'No notes to select in this library'));
   };
 
   const filteredViews =
@@ -275,19 +275,19 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
       : scopedViews.filter((v) => v.viewType === viewTypeFilter);
 
   const tabs: Array<{ id: LibraryHubTab; label: string; count: number }> = [
-    { id: 'notes', label: '笔记', count: allScopedCards.length },
-    { id: 'views', label: '空间视图', count: scopedViews.length },
-    { id: 'assets', label: '素材与交互卡', count: assets.total },
+    { id: 'notes', label: t('笔记', 'Notes'), count: allScopedCards.length },
+    { id: 'views', label: t('空间视图', 'Views'), count: scopedViews.length },
+    { id: 'assets', label: t('素材与交互卡', 'Assets & Widgets'), count: assets.total },
   ];
 
   return (
     <section
       aria-label={`主库：${library.title}`}
       data-library-hub="true"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
+      className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
     >
       {/* 第一层：主库头区 + 第二层：40px 统一分段选项栏 */}
-      <div className="shrink-0 border-b border-line-soft bg-paper px-6 pt-4">
+      <div className="shrink-0 border-b border-line-soft bg-paper px-4 pt-3 @[560px]:px-6 @[560px]:pt-4">
         <div className="mx-auto max-w-[920px]">
           <div className="flex items-center justify-between gap-3 pb-3">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -393,8 +393,9 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                 </div>
 
                 <p className="mt-0.5 font-mono text-[11.5px] tabular-nums text-ink-400">
-                  {allScopedCards.length} 笔记 · {scopedViews.length} 空间视图
-                  {foldersCount > 0 && !folderId ? ` · ${foldersCount} 文件夹` : ''}
+                  {t(`${allScopedCards.length} 笔记`, `${allScopedCards.length} notes`)} ·{' '}
+                  {t(`${scopedViews.length} 空间视图`, `${scopedViews.length} views`)}
+                  {foldersCount > 0 && !folderId ? t(` · ${foldersCount} 文件夹`, ` · ${foldersCount} folders`) : ''}
                 </p>
               </div>
             </div>
@@ -410,7 +411,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                   className="press inline-flex h-[30px] items-center gap-1.5 rounded-md bg-ink-950 px-3 text-[12px] font-medium text-surface shadow-hairline transition-opacity hover:opacity-90"
                 >
                   <Icon name="plus" className="h-3.5 w-3.5" strokeWidth={2.2} />
-                  <span>新建</span>
+                  <span>{t('新建', 'New')}</span>
                   <Icon name="chevronDown" className="h-3 w-3 opacity-75" />
                 </button>
 
@@ -429,7 +430,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-ink-900 hover:bg-paper-deep"
                     >
                       <Icon name="edit" className="h-3.5 w-3.5 text-ink-500" />
-                      <span>新建笔记</span>
+                      <span>{t('新建笔记', 'New Note')}</span>
                     </button>
 
                     <div className="my-1 h-px bg-line-soft" />
@@ -439,12 +440,12 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       role="menuitem"
                       onClick={() => {
                         setCreateMenuOpen(false);
-                        actions.openNewViewSheet('board', folderId);
+                        actions.createQuickView('board', { libraryId: library.id, folderId });
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                     >
                       <ViewIcon viewType="board" className="h-3.5 w-3.5 text-accent-600" />
-                      <span>新建自由白板</span>
+                      <span>{t('新建自由白板', 'New Whiteboard')}</span>
                     </button>
                     <button
                       type="button"
@@ -456,7 +457,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                     >
                       <ViewIcon viewType="mindmap" className="h-3.5 w-3.5 text-jade-600" />
-                      <span>新建思维导图</span>
+                      <span>{t('新建思维导图', 'New Mindmap')}</span>
                     </button>
                     <button
                       type="button"
@@ -468,7 +469,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                     >
                       <ViewIcon viewType="kanban" className="h-3.5 w-3.5 text-amber-600" />
-                      <span>新建多列看板</span>
+                      <span>{t('新建多列看板', 'New Kanban')}</span>
                     </button>
                     <button
                       type="button"
@@ -480,7 +481,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                     >
                       <ViewIcon viewType="pdf" className="h-3.5 w-3.5 text-rose-500" />
-                      <span>导入 PDF 论文空间…</span>
+                      <span>{t('导入 PDF 论文空间…', 'Import PDF…')}</span>
                     </button>
 
                     <div className="my-1 h-px bg-line-soft" />
@@ -495,7 +496,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                     >
                       <Icon name="folderPlus" className="h-3.5 w-3.5 text-ink-400" />
-                      <span>新建文件夹…</span>
+                      <span>{t('新建文件夹…', 'New Folder…')}</span>
                     </button>
 
                     {activeWidgetPresets.length > 0 ? (
@@ -653,8 +654,8 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
           </div>
 
           {/* 第二层：40px 统一分段选项卡栏 */}
-          <div className="flex h-10 items-center justify-between gap-2">
-            <div role="tablist" aria-label="主库空间视角" className="flex items-center gap-1">
+          <div className="no-scrollbar flex min-h-10 flex-wrap items-center justify-between gap-2 pb-1 @[900px]:flex-nowrap @[900px]:pb-0">
+            <div role="tablist" aria-label="主库空间视角" className="flex shrink-0 items-center gap-1">
               {tabs.map((item) => {
                 const active = tab === item.id;
                 return (
@@ -687,62 +688,96 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
             </div>
 
             {/* 视角专属右侧轻过滤控件 */}
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {tab === 'notes' ? (
                 <>
-                  {scopedTags.length > 0 ? (
-                    <select
-                      value={tagFilter}
-                      onChange={(e) => setTagFilter(e.target.value)}
-                      aria-label="按标签筛选"
-                      className={cn(
-                        'h-[26px] cursor-pointer rounded-md border px-2 text-[11.5px] outline-none',
-                        tagFilter
-                          ? 'border-accent-200 bg-accent-50 font-medium text-accent-700'
-                          : 'border-line bg-surface text-ink-600',
-                      )}
-                    >
-                      <option value=""># 全部标签</option>
-                      {scopedTags.map(([tag, cnt]) => (
-                        <option key={tag} value={tag}>
-                          #{tag} ({cnt})
-                        </option>
-                      ))}
-                    </select>
+                  {/* Notion 级多视角切换：流式卡片 / 数据库表格 / 属性看板 */}
+                  <div
+                    role="group"
+                    aria-label={t('笔记展示形态', 'Notes layout')}
+                    className="inline-flex h-[26px] items-center rounded-md border border-line bg-paper-deep/60 p-0.5 text-[11px]"
+                  >
+                    {(
+                      [
+                        { id: 'stream', label: t('流式', 'Stream') },
+                        { id: 'table', label: t('表格', 'Table') },
+                        { id: 'board', label: t('看板', 'Board') },
+                        { id: 'calendar', label: t('日历', 'Calendar') },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setNotesMode(m.id)}
+                        className={cn(
+                          'h-5 rounded px-2 font-medium transition-colors',
+                          notesMode === m.id
+                            ? 'bg-surface text-ink-950 shadow-hairline'
+                            : 'text-ink-500 hover:text-ink-800',
+                        )}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {notesMode === 'stream' ? (
+                    <>
+                      {scopedTags.length > 0 ? (
+                        <select
+                          value={tagFilter}
+                          onChange={(e) => setTagFilter(e.target.value)}
+                          aria-label="按标签筛选"
+                          className={cn(
+                            'h-[26px] cursor-pointer rounded-md border px-2 text-[11.5px] outline-none',
+                            tagFilter
+                              ? 'border-accent-200 bg-accent-50 font-medium text-accent-700'
+                              : 'border-line bg-surface text-ink-600',
+                          )}
+                        >
+                          <option value=""># 全部标签</option>
+                          {scopedTags.map(([tag, cnt]) => (
+                            <option key={tag} value={tag}>
+                              #{tag} ({cnt})
+                            </option>
+                          ))}
+                        </select>
+                      ) : null}
+
+                      <select
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as 'updated' | 'created' | 'title')}
+                        aria-label={t('排序方式', 'Sort by')}
+                        className="h-[26px] cursor-pointer rounded-md bg-transparent px-1.5 text-[11.5px] text-ink-500 outline-none hover:bg-black/[0.04] hover:text-ink-900"
+                      >
+                        <option value="updated">{t('最近编辑', 'Updated')}</option>
+                        <option value="created">{t('创建时间', 'Created')}</option>
+                        <option value="title">{t('标题排序', 'Title')}</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'))}
+                        title={t('切换舒适 / 紧凑密度', 'Toggle density')}
+                        className="press h-[26px] rounded-md px-2 text-[11.5px] text-ink-500 hover:bg-black/[0.04] hover:text-ink-900"
+                      >
+                        {density === 'comfortable' ? t('☰ 舒适', '☰ Comfy') : t('≡ 紧凑', '≡ Compact')}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={toggleMultiSelect}
+                        className={cn(
+                          'press h-[26px] rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                          selectionActive
+                            ? 'bg-accent-50 text-accent-700'
+                            : 'text-ink-500 hover:bg-black/[0.04] hover:text-ink-900',
+                        )}
+                      >
+                        {selectionActive ? t('完成', 'Done') : t('多选', 'Select')}
+                      </button>
+                    </>
                   ) : null}
-
-                  <select
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as 'updated' | 'created' | 'title')}
-                    aria-label="排序方式"
-                    className="h-[26px] cursor-pointer rounded-md bg-transparent px-1.5 text-[11.5px] text-ink-500 outline-none hover:bg-black/[0.04] hover:text-ink-900"
-                  >
-                    <option value="updated">最近编辑</option>
-                    <option value="created">创建时间</option>
-                    <option value="title">标题排序</option>
-                  </select>
-
-                  <button
-                    type="button"
-                    onClick={() => setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'))}
-                    title="切换舒适 / 紧凑密度"
-                    className="press h-[26px] rounded-md px-2 text-[11.5px] text-ink-500 hover:bg-black/[0.04] hover:text-ink-900"
-                  >
-                    {density === 'comfortable' ? '☰ 舒适' : '≡ 紧凑'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleMultiSelect}
-                    className={cn(
-                      'press h-[26px] rounded-md px-2 text-[11.5px] font-medium transition-colors',
-                      selectionActive
-                        ? 'bg-accent-50 text-accent-700'
-                        : 'text-ink-500 hover:bg-black/[0.04] hover:text-ink-900',
-                    )}
-                  >
-                    {selectionActive ? '完成' : '多选'}
-                  </button>
                 </>
               ) : tab === 'views' ? (
                 scopedViews.length > 2 ? (
@@ -766,7 +801,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                               : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
                           )}
                         >
-                          <span>{kind === 'all' ? '全部' : VIEW_TYPE_LABELS[kind]}</span>
+                          <span>{kind === 'all' ? t('全部', 'All') : viewType(kind)}</span>
                           <span className="font-mono text-[10px] opacity-70">{cnt}</span>
                         </button>
                       );
@@ -777,10 +812,10 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                 <div className="flex items-center gap-1">
                   {(
                     [
-                      { id: 'all', label: '全部', cnt: assets.total },
+                      { id: 'all', label: t('全部', 'All'), cnt: assets.total },
                       { id: 'pdf', label: 'PDF', cnt: assets.pdfs.length },
-                      { id: 'interactive', label: '交互卡', cnt: assets.interactives.length },
-                      { id: 'image', label: '图片', cnt: assets.imageCards.length },
+                      { id: 'interactive', label: t('交互卡', 'Widgets'), cnt: assets.interactives.length },
+                      { id: 'image', label: t('图片', 'Images'), cnt: assets.imageCards.length },
                     ] as const
                   ).map((item) => {
                     if (item.id !== 'all' && item.cnt === 0) return null;
@@ -811,17 +846,26 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
 
       {/* 主内容滚动区 */}
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-[920px] animate-view-in">
+        <div className={cn('mx-auto animate-view-in', notesMode === 'stream' ? 'max-w-[920px]' : 'max-w-[1280px]')}>
           {tab === 'notes' ? (
-            sortedFlatCards.length === 0 ? (
+            notesMode === 'calendar' ? (
+              <CalendarView embeddedLibraryId={library.id} />
+            ) : notesMode === 'table' || notesMode === 'board' ? (
+              <DatabaseTableView
+                library={library}
+                folderId={folderId}
+                cards={sortedFlatCards}
+                mode={notesMode}
+              />
+            ) : sortedFlatCards.length === 0 ? (
               <div className="py-12">
                 <EmptyState
                   icon={<Icon name="cards" className="h-6 w-6" />}
-                  title={tagFilter ? `没有带 #${tagFilter} 的笔记` : '当前作用域下还没有笔记'}
+                  title={tagFilter ? t(`没有带 #${tagFilter} 的笔记`, `No notes with #${tagFilter}`) : t('当前作用域下还没有笔记', 'No notes here yet')}
                   description={
                     tagFilter
-                      ? '可以清除标签筛选查看本库全部笔记。'
-                      : '点击右上角「＋ 新建」开始写作，或从收集箱归入已有碎片。'
+                      ? t('可以清除标签筛选查看本库全部笔记。', 'Clear the tag filter to view all notes.')
+                      : t('点击右上角「＋ 新建」开始写作，或从收集箱归入已有碎片。', 'Click "+ New" above to start writing or move notes from Inbox.')
                   }
                   action={
                     tagFilter ? (
@@ -830,7 +874,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                         onClick={() => setTagFilter('')}
                         className="press h-8 rounded-lg border border-line bg-surface px-3 text-[12px] font-medium text-ink-700"
                       >
-                        清除标签筛选
+                        {t('清除标签筛选', 'Clear tag filter')}
                       </button>
                     ) : (
                       <button
@@ -838,7 +882,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                         onClick={() => actions.openComposer({ libraryId: library.id, folderId })}
                         className="press h-8 rounded-lg bg-ink-950 px-3.5 text-[12px] font-medium text-surface"
                       >
-                        ＋ 新建第一篇笔记
+                        {t('＋ 新建第一篇笔记', '+ Create First Note')}
                       </button>
                     )
                   }
@@ -892,7 +936,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                   return (
                     <section key={group.dateKey}>
                       <div className="sticky top-0 z-10 mb-2 flex items-center gap-2 bg-paper/95 py-1 text-[11.5px] font-semibold text-ink-500 backdrop-blur-sm">
-                        <span>{dayHeading(group.dateKey, today)}</span>
+                        <span>{formatReadableDate(group.dateKey, today, lang)}</span>
                         <span className="h-px flex-1 bg-line-soft" />
                         <span className="font-mono text-ink-400">{ordered.length}</span>
                       </div>
@@ -915,7 +959,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
               </div>
             )
           ) : tab === 'views' ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 @[520px]:grid-cols-2 @[820px]:grid-cols-3">
               {filteredViews.map((entry) => {
                 const cardCount = selectViewCardCount(state.db, entry.id);
                 const fp = entry.folderId
@@ -940,7 +984,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                         <ViewIcon viewType={entry.viewType} className="h-[18px] w-[18px]" />
                       </span>
                       <span className="rounded bg-paper-deep px-1.5 py-0.5 text-[10.5px] font-medium text-ink-500">
-                        {VIEW_TYPE_LABELS[entry.viewType]}
+                        {viewType(entry.viewType)}
                       </span>
                     </div>
 
@@ -950,8 +994,8 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                       </div>
                       <div className="mt-1 font-mono text-[11.5px] tabular-nums text-ink-400">
                         {entry.viewType === 'pdf' && entry.config?.pdf
-                          ? `${entry.config.pdf.pageCount} 页 · ${cardCount} 条摘录`
-                          : `${cardCount} 张挂载卡片`}
+                          ? t(`${entry.config.pdf.pageCount} 页 · ${cardCount} 条摘录`, `${entry.config.pdf.pageCount} pp · ${cardCount} excerpts`)
+                          : t(`${cardCount} 张挂载卡片`, `${cardCount} cards`)}
                       </div>
                       {fp ? (
                         <div className="mt-1.5 flex items-center gap-1 truncate text-[11px] text-ink-400">
@@ -971,23 +1015,26 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                 className="press flex min-h-[126px] flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-line-strong bg-transparent p-4 text-ink-400 transition-colors hover:border-ink-400 hover:bg-surface/65 hover:text-ink-800"
               >
                 <Icon name="plus" className="h-5 w-5" />
-                <span className="text-[12.5px] font-medium">新建空间视图</span>
-                <span className="text-[11px]">白板 · 导图 · 看板 · PDF</span>
+                <span className="text-[12.5px] font-medium">{t('新建空间视图', 'New View')}</span>
+                <span className="text-[11px]">{t('白板 · 导图 · 看板 · PDF', 'Board · Mindmap · Kanban · PDF')}</span>
               </button>
             </div>
           ) : assets.total === 0 ? (
             <div className="py-12">
               <EmptyState
                 icon={<Icon name="layers" className="h-6 w-6" />}
-                title="暂无 PDF 文献、交互卡或图片素材"
-                description="导入 PDF 论文、粘贴图片到笔记，或新建活体交互卡后会自动汇聚于此。"
+                title={t('暂无 PDF 文献、交互卡或图片素材', 'No PDFs, widgets, or image assets yet')}
+                description={t(
+                  '导入 PDF 论文、粘贴图片到笔记，或新建活体交互卡后会自动汇聚于此。',
+                  'Import a PDF paper, paste images into notes, or add interactive widgets to see them here.',
+                )}
                 action={
                   <button
                     type="button"
                     onClick={() => actions.openNewViewSheet('pdf', folderId)}
                     className="press h-8 rounded-lg bg-ink-950 px-3.5 text-[12px] font-medium text-surface"
                   >
-                    导入 PDF 论文空间
+                    {t('导入 PDF 论文空间', 'Import PDF Space')}
                   </button>
                 }
               />
@@ -1000,7 +1047,7 @@ export function LibraryHubView({ libraryId, folderId = null, tab }: LibraryHubVi
                   <h2 className="mb-2.5 text-[12px] font-semibold text-ink-500">
                     PDF 文献 ({assets.pdfs.length})
                   </h2>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-3 @[620px]:grid-cols-2">
                     {assets.pdfs.map((v) => {
                       const excerptCount = selectViewCardCount(state.db, v.id);
                       return (

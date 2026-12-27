@@ -346,11 +346,11 @@ export function selectViewSections(db: CrystalDb, viewId: string): ViewSectionIt
   return [...(getDbIndex(db).viewSectionsByView.get(viewId) ?? [])];
 }
 
-/** 导图视图的根分支；一张导图恰好一个根，坏数据时取排序最前的那个。 */
+/** 导图视图的中心根分支；一张导图恰好一个中心根（排除 isFloating 自由主题），坏数据时取排序最前的那个。 */
 export function selectRootViewNode(db: CrystalDb, viewId: string): ViewNodeItem | undefined {
   const nodes = getDbIndex(db).viewNodesByView.get(viewId);
   if (!nodes) return undefined;
-  return nodes.find((node) => node.parentItemId === null);
+  return nodes.find((node) => node.parentItemId === null && !node.isFloating) ?? nodes.find((node) => node.parentItemId === null);
 }
 
 export function selectViewNodeChildren(db: CrystalDb, nodeId: string): ViewNodeItem[] {
@@ -709,7 +709,7 @@ export function selectPdfViewCardsByPage(
  * 标签词法：`#` 后紧跟 1–24 个「中文 / 字母 / 数字 / _ / -」，遇到空白或标点即结束。
  * 刻意不吃 `# 标题`（井号后带空格是 Markdown 标题，不是标签），也不吃 `##` 这种多级标题。
  */
-const HASHTAG_PATTERN = /(^|[^\w#&/])#([\p{L}\p{N}_-]{1,24})/gu;
+const HASHTAG_PATTERN = /(^|[^\w#&/])#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+){0,3})/gu;
 
 /** HTML 实体 / URL 里的井号（`&#39;`、`href="#top"`）不应该被读成标签。 */
 const HASHTAG_IGNORE = new Set(['39', '34', 'x27', 'x22', 'top', 'bottom']);
@@ -729,7 +729,7 @@ export function findHashtagMatches(text: string): HashtagMatch[] {
   const matches: HashtagMatch[] = [];
   for (const match of text.matchAll(HASHTAG_PATTERN)) {
     const prefix = match[1] ?? '';
-    const tag = match[2];
+    const tag = match[2]?.slice(0, 48);
     if (!tag || HASHTAG_IGNORE.has(tag)) continue;
     // 纯数字（#123）更像编号 / 色值，不收；至少含一个字母或中文/下划线
     if (/^\d+$/.test(tag)) continue;
@@ -748,7 +748,7 @@ export function extractHashtags(text: string): string[] {
     if (seen.has(tag)) continue;
     seen.add(tag);
     tags.push(tag);
-    if (tags.length >= 12) break;
+    if (tags.length >= 16) break;
   }
   return tags;
 }
@@ -776,10 +776,11 @@ export function selectTagCounts(
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN'));
 }
 
-/** 一张卡是否命中当前标签筛选。 */
+/** 一张卡是否命中当前标签筛选（支持层级前缀匹配：`#项目` 同时命中 `#项目` 与 `#项目/后端`）。 */
 export function cardMatchesTag(card: Card, tag: string | null | undefined): boolean {
   if (!tag) return true;
-  return selectCardTags(card).includes(tag);
+  const prefix = `${tag}/`;
+  return selectCardTags(card).some((t) => t === tag || t.startsWith(prefix));
 }
 
 /** 未打任何 `#标签` 的可见卡片数（标签管理与 AI 整理用）。 */
@@ -954,33 +955,67 @@ export function selectCardBacklinks(db: CrystalDb, cardId: string): CardBacklink
 export function selectUnlinkedMentions(
   db: CrystalDb,
   cardId: string,
-  limit = 12,
+  limit = 16,
 ): UnlinkedMention[] {
   const idx = getDbIndex(db);
   const target = idx.cardsById.get(cardId);
   if (!target || target.triageStatus === 'trashed') return [];
   const rawTitle = cardLabel(target).trim();
   const title = rawTitle.replace(/^#+\s*/, '').replace(/[。！？；：.,!?;:]+$/, '').trim();
-  if (title.length < 2 || title.length > 48 || /^(无标题|新卡片|图片|富文本文档)$/.test(title)) {
-    return [];
+  const candidates: string[] = [];
+  if (title.length >= 2 && title.length <= 48 && !/^(无标题|新卡片|图片|富文本文档)$/.test(title)) {
+    candidates.push(title);
   }
-  const needle = title.toLowerCase();
+  for (const alias of target.aliases ?? []) {
+    const cleaned = alias.trim();
+    if (cleaned.length >= 2 && cleaned.length <= 48 && !candidates.some((c) => c.toLowerCase() === cleaned.toLowerCase())) {
+      candidates.push(cleaned);
+    }
+  }
+  if (candidates.length === 0) return [];
+
   const linkedSourceIds = new Set((idx.getBacklinksMap().get(cardId) ?? []).map((m) => m.sourceCard.id));
   linkedSourceIds.add(cardId);
+
+  const findTermPos = (text: string, term: string): number => {
+    const lower = text.toLowerCase();
+    const needle = term.toLowerCase();
+    const isAscii = /^[a-z0-9 _-]+$/i.test(term);
+    let from = 0;
+    while (from <= lower.length - needle.length) {
+      const idxPos = lower.indexOf(needle, from);
+      if (idxPos < 0) return -1;
+      if (!isAscii) return idxPos;
+      const before = idxPos > 0 ? lower[idxPos - 1] : '';
+      const after = idxPos + needle.length < lower.length ? lower[idxPos + needle.length] : '';
+      if (!/[a-z0-9_]/i.test(before) && !/[a-z0-9_]/i.test(after)) return idxPos;
+      from = idxPos + 1;
+    }
+    return -1;
+  };
 
   const results: UnlinkedMention[] = [];
   for (const card of idx.visibleCards) {
     if (linkedSourceIds.has(card.id) || !isNoteCard(card)) continue;
     const text = card.payload.text || '';
-    const pos = text.toLowerCase().indexOf(needle);
-    if (pos < 0) continue;
+    let matchedTerm = '';
+    let pos = -1;
+    for (const term of candidates) {
+      const found = findTermPos(text, term);
+      if (found >= 0) {
+        matchedTerm = term;
+        pos = found;
+        break;
+      }
+    }
+    if (pos < 0 || !matchedTerm) continue;
     const start = Math.max(0, pos - 36);
-    const end = Math.min(text.length, pos + title.length + 64);
+    const end = Math.min(text.length, pos + matchedTerm.length + 64);
     const context = `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${end < text.length ? '…' : ''}`;
     results.push({
       sourceCard: card,
       sourceLibraryTitle: idx.librariesById.get(card.libraryId)?.title ?? '未归类',
-      matchedTerm: title,
+      matchedTerm,
       context,
     });
     if (results.length >= limit) break;
@@ -1347,6 +1382,7 @@ export interface KnowledgeGraphNode {
   libraryId: string;
   libraryTitle: string;
   cardType: Card['cardType'];
+  authorType?: Card['authorType'];
   tags: string[];
   degree: number;
   isOrphan: boolean;
@@ -1358,6 +1394,10 @@ export interface KnowledgeGraphEdge {
   kind: 'link' | 'embed' | 'board' | 'tag' | 'binding';
   label?: string;
   weight: number;
+  /** 方向性信息（link/embed/board/binding 为有向；bidirectional = 双向互链） */
+  directedFrom?: string;
+  directedTo?: string;
+  bidirectional?: boolean;
 }
 
 export interface KnowledgeGraphData {
@@ -1367,11 +1407,53 @@ export interface KnowledgeGraphData {
 
 export interface KnowledgeGraphOptions {
   libraryId?: string | null;
+  tagFilter?: string | null;
+  cardTypeFilter?: Card['cardType'] | null;
+  authorFilter?: Card['authorType'] | null;
   includeTagEdges?: boolean;
-  /** 指定中心卡片时，仅返回该卡的 1–2 跳局部图谱 */
+  /** 指定中心卡片时，仅返回该卡的 1–3 跳局部图谱 */
   focusCardId?: string | null;
-  maxHops?: 1 | 2;
+  maxHops?: 1 | 2 | 3;
   maxNodes?: number;
+}
+
+/** BFS 计算图谱中两个节点之间的最短知识路径（返回节点 ID 列表，不连通时返回空数组）。 */
+export function findShortestGraphPath(
+  graph: KnowledgeGraphData,
+  fromId: string,
+  toId: string,
+): string[] {
+  if (!fromId || !toId || fromId === toId) return fromId ? [fromId] : [];
+  const adj = new Map<string, string[]>();
+  for (const e of graph.edges) {
+    const a = adj.get(e.source);
+    if (a) a.push(e.target);
+    else adj.set(e.source, [e.target]);
+    const b = adj.get(e.target);
+    if (b) b.push(e.source);
+    else adj.set(e.target, [e.source]);
+  }
+  const prev = new Map<string, string | null>([[fromId, null]]);
+  const queue: string[] = [fromId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur === toId) {
+      const path: string[] = [];
+      let p: string | null = toId;
+      while (p) {
+        path.unshift(p);
+        p = prev.get(p) ?? null;
+      }
+      return path;
+    }
+    for (const nb of adj.get(cur) ?? []) {
+      if (!prev.has(nb)) {
+        prev.set(nb, cur);
+        queue.push(nb);
+      }
+    }
+  }
+  return [];
 }
 
 export function selectKnowledgeGraph(
@@ -1381,6 +1463,9 @@ export function selectKnowledgeGraph(
   const idx = getDbIndex(db);
   const {
     libraryId = null,
+    tagFilter = null,
+    cardTypeFilter = null,
+    authorFilter = null,
     includeTagEdges = false,
     focusCardId = null,
     maxHops = 2,
@@ -1388,9 +1473,15 @@ export function selectKnowledgeGraph(
   } = options;
 
   const visibleSet = new Set<string>();
-  const sourceCards = libraryId
+  const baseCards = libraryId
     ? (idx.cardsByLibrary.get(libraryId) ?? [])
     : idx.visibleCards;
+  const sourceCards = baseCards.filter((card) => {
+    if (tagFilter && !cardMatchesTag(card, tagFilter)) return false;
+    if (cardTypeFilter && card.cardType !== cardTypeFilter) return false;
+    if (authorFilter && card.authorType !== authorFilter) return false;
+    return true;
+  });
   for (const c of sourceCards) visibleSet.add(c.id);
 
   const edgeMap = new Map<string, KnowledgeGraphEdge>();
@@ -1408,8 +1499,18 @@ export function selectKnowledgeGraph(
     if (existing) {
       existing.weight += weight;
       if (!existing.label && label) existing.label = label;
+      if (kind !== 'tag' && existing.directedFrom && existing.directedFrom !== a) {
+        existing.bidirectional = true;
+      }
     } else {
-      edgeMap.set(key, { source: u, target: v, kind, weight, ...(label ? { label } : {}) });
+      edgeMap.set(key, {
+        source: u,
+        target: v,
+        kind,
+        weight,
+        ...(label ? { label } : {}),
+        ...(kind !== 'tag' ? { directedFrom: a, directedTo: b } : {}),
+      });
     }
   };
 
@@ -1530,6 +1631,7 @@ export function selectKnowledgeGraph(
       libraryId: card.libraryId,
       libraryTitle: idx.librariesById.get(card.libraryId)?.title ?? '未归类',
       cardType: card.cardType,
+      authorType: card.authorType,
       tags: selectCardTags(card),
       degree,
       isOrphan: degree === 0,

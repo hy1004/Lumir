@@ -92,6 +92,8 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
   const [pdfSearchOpen, setPdfSearchOpen] = useState<boolean>(false);
   const [pdfSearchQuery, setPdfSearchQuery] = useState<string>('');
   const [pdfTextPages, setPdfTextPages] = useState<string[] | null>(null);
+  const [pdfOutline, setPdfOutline] = useState<Array<{ title: string; page: number; level: number }>>([]);
+  const [drawerTab, setDrawerTab] = useState<'cards' | 'outline'>('cards');
   const [pdfSearchIdx, setPdfSearchIdx] = useState<number>(0);
   const pdfSearchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -222,6 +224,48 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
         loadedDoc = doc;
         setPdfDoc(doc);
         setLoading(false);
+        // Heptabase Pro：异步提取 PDF 书签目录（Outline / TOC），支持一键按章节跳转
+        void (async () => {
+          try {
+            const rawOutline = await doc.getOutline();
+            if (cancelled || !rawOutline || rawOutline.length === 0) {
+              if (!cancelled) setPdfOutline([]);
+              return;
+            }
+            const flat: Array<{ title: string; page: number; level: number }> = [];
+            const walk = async (
+              items: Awaited<ReturnType<PDFDocumentProxy['getOutline']>>,
+              level: number,
+            ) => {
+              if (!items) return;
+              for (const item of items) {
+                if (cancelled || flat.length >= 240) return;
+                let page = 1;
+                try {
+                  const dest =
+                    typeof item.dest === 'string'
+                      ? await doc.getDestination(item.dest)
+                      : item.dest;
+                  if (Array.isArray(dest) && dest[0]) {
+                    const idx = await doc.getPageIndex(dest[0] as Parameters<PDFDocumentProxy['getPageIndex']>[0]);
+                    if (Number.isFinite(idx)) page = idx + 1;
+                  }
+                } catch {
+                  /* ignore malformed destination */
+                }
+                const title = String(item.title ?? '').trim();
+                if (title) flat.push({ title, page, level });
+                if (item.items && item.items.length > 0 && level < 3) {
+                  await walk(item.items, level + 1);
+                }
+              }
+            };
+            await walk(rawOutline, 0);
+            if (!cancelled) setPdfOutline(flat);
+          } catch {
+            if (!cancelled) setPdfOutline([]);
+          }
+        })();
         // P1-3：后台提取纯文本分页索引（缓存至旁路仓，同时驱动页内 Ctrl+F 搜索与 Lumir AI 按页检索）
         void ensurePdfTextIndex(assetId, doc)
           .then((pages) => {
@@ -489,15 +533,21 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
     [actions, activeView.id, activeView.title],
   );
 
-  // P1-3：文本层划词摘录成卡（支持纯文本摘录 + 锚点页码定位）
+  // P1-3 + Heptabase Pro：文本层划词摘录成卡（支持多色高亮 + 锚点页码定位）
   const handleTextExcerpt = useCallback(
-    (page: number, anchorRect: PdfAnchorRect, selectedText: string) => {
+    (
+      page: number,
+      anchorRect: PdfAnchorRect,
+      selectedText: string,
+      highlightColor?: 'amber' | 'jade' | 'accent' | 'rose',
+    ) => {
       const cleaned = selectedText.replace(/\s+/g, ' ').trim();
       if (!cleaned) return;
       const created = actions.createPdfExcerptCard({
         viewId: activeView.id,
         page,
         anchorRect,
+        highlightColor,
         doc: {
           version: 1,
           blocks: [
@@ -525,6 +575,30 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
     },
     [actions, activeView.id, activeView.title],
   );
+
+  // Heptabase Pro：一键在右半分屏打开同库白板，边读 PDF 边整理卡片
+  const openPairedBoardSplit = useCallback(() => {
+    const existingBoard = state.db.views.find(
+      (v) => v.viewType === 'board' && v.libraryId === activeView.libraryId,
+    );
+    const boardId =
+      existingBoard?.id ??
+      actions.createQuickView('board', {
+        libraryId: activeView.libraryId,
+        title: `${activeView.title} · 阅读白板`,
+        navigate: false,
+      });
+    if (!boardId) return;
+    actions.openSplitPane('horizontal', { kind: 'view', viewId: boardId, mode: 'canvas' });
+    actions.showToast('已在右侧分屏打开对照白板');
+  }, [actions, activeView.libraryId, activeView.title, state.db.views]);
+
+  const secondaryRoute = state.ui.splitPane?.secondaryRoute;
+  const splitBoardViewId =
+    secondaryRoute?.kind === 'view' &&
+    state.db.views.find((v) => v.id === secondaryRoute.viewId)?.viewType === 'board'
+      ? secondaryRoute.viewId
+      : null;
 
   // P1-3：划词直接问 Lumir AI（翻译 / 解释 / 总结）
   const handleAskAiSelection = useCallback(
@@ -566,125 +640,20 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper-deep/65" data-pdf-view="true">
-      {/* 顶部悬浮工具栏：阅读 / 钢笔 / 荧光笔 / 橡皮 / 框选摘录 / 手写卡 / 笔记卡 */}
+      {/* 顶部精简阅读栏：摘录抽屉 / 翻页 / 搜索 | 建卡 / 对照白板 / 视图菜单 */}
       <div
         data-board-chrome="true"
-        className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-line-soft bg-surface/92 px-2.5 py-2 backdrop-blur-md"
+        className="z-20 flex shrink-0 items-center justify-between gap-2 border-b border-line-soft bg-surface/92 px-2.5 py-1.5 backdrop-blur-md"
       >
-        {/* 左侧：工具模式切换 */}
-        <div className="flex flex-wrap items-center gap-1">
-          {(
-            [
-              { id: 'read', icon: 'hand', label: '阅读' },
-              { id: 'pen', icon: 'pen', label: '钢笔' },
-              { id: 'highlighter', icon: 'highlighter', label: '荧光笔' },
-              { id: 'eraser', icon: 'eraser', label: '橡皮' },
-              { id: 'crop', icon: 'crop', label: '框选摘录' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTool(item.id)}
-              aria-pressed={tool === item.id}
-              title={item.label}
-              className={cn(
-                'press inline-flex h-8 items-center gap-1 rounded-lg px-2 text-caption font-medium transition-colors',
-                tool === item.id
-                  ? 'bg-ink-900 text-white'
-                  : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-900',
-              )}
-            >
-              <Icon name={item.icon} className="h-3.5 w-3.5" />
-              <span className="hidden min-[520px]:inline">{item.label}</span>
-            </button>
-          ))}
-
-          {/* 钢笔 / 荧光笔色板与笔宽 */}
-          {tool === 'pen' || tool === 'highlighter' ? (
-            <>
-              <span className="mx-0.5 h-4 w-px bg-line" />
-              <div className="flex items-center gap-1">
-                {palette.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => (tool === 'highlighter' ? setHighlighterColor(c.color) : setPenColor(c.color))}
-                    aria-label={c.label}
-                    title={c.label}
-                    className={cn(
-                      'h-4 w-4 rounded-full border transition-transform',
-                      activeColor === c.color
-                        ? 'scale-115 border-ink-900 ring-2 ring-accent-200'
-                        : 'border-black/15',
-                    )}
-                    style={{ backgroundColor: c.color }}
-                  />
-                ))}
-                {(tool === 'highlighter' ? HIGHLIGHTER_SIZES : PEN_SIZES).map((sz, idx) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => (tool === 'highlighter' ? setHighlighterSize(sz) : setPenSize(sz))}
-                    aria-label={`笔宽 ${idx + 1}`}
-                    className={cn(
-                      'grid h-6 w-6 place-items-center rounded-md',
-                      activeSize === sz ? 'bg-accent-100 text-accent-700' : 'text-ink-400 hover:bg-black/[0.05]',
-                    )}
-                  >
-                    <span
-                      className="rounded-full bg-current"
-                      style={{ width: `${4 + idx * 3}px`, height: `${4 + idx * 3}px` }}
-                    />
-                  </button>
-                ))}
-              </div>
-            </>
-          ) : null}
-
-          {/* 防误触开关（书写 / 橡皮模式出现） */}
-          {tool === 'pen' || tool === 'highlighter' || tool === 'eraser' ? (
-            <button
-              type="button"
-              onClick={() => setPenOnly((v) => !v)}
-              title={penOnly ? '已开启仅手写笔防误触（手指可直接滚动缩放）' : '点击开启仅手写笔防误触'}
-              className={cn(
-                'press ml-0.5 rounded-lg px-2 py-1 text-micro font-medium transition-colors',
-                penOnly ? 'bg-accent-600 text-white' : 'bg-black/[0.05] text-ink-600 hover:bg-black/[0.08]',
-              )}
-            >
-              {penOnly ? '仅笔' : '笔+触'}
-            </button>
-          ) : null}
-        </div>
-
-        {/* 右侧：在当前页建卡（手写卡 / 文字卡）+ 摘录抽屉 + 缩放/页码 */}
-        <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() => createHandwritingCardOnPage(currentPage)}
-            title="在当前页新建手写卡片（写入主库并锚定到本页）"
-            className="press inline-flex h-8 items-center gap-1 rounded-lg bg-accent-50 px-2.5 text-caption font-medium text-accent-700 hover:bg-accent-100"
-          >
-            <Icon name="pen" className="h-3.5 w-3.5" />
-            <span>手写卡</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => createTextCardOnPage(currentPage)}
-            title="在当前页新建笔记卡片"
-            className="press inline-flex h-8 items-center gap-1 rounded-lg bg-paper-deep px-2.5 text-caption font-medium text-ink-700 hover:bg-line-soft"
-          >
-            <Icon name="plus" className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">笔记卡</span>
-          </button>
+        {/* 左侧：摘录抽屉 + 翻页 + 搜索 */}
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setCardsDrawerOpen((v) => !v)}
             aria-expanded={cardsDrawerOpen}
             title="查看本 PDF 挂载的所有摘录与手写卡片"
             className={cn(
-              'press inline-flex h-8 items-center gap-1 rounded-lg px-2 text-caption font-medium transition-colors',
+              'press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-caption font-medium transition-colors',
               cardsDrawerOpen
                 ? 'bg-ink-900 text-white'
                 : 'bg-paper-deep text-ink-700 hover:bg-line-soft',
@@ -693,51 +662,8 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
             <Icon name="cards" className="h-3.5 w-3.5" />
             <span className="font-mono text-micro tabular-nums">{viewCards.length}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPdfSearchOpen((v) => !v);
-              window.setTimeout(() => pdfSearchInputRef.current?.focus(), 20);
-            }}
-            aria-label="在 PDF 中搜索 (Ctrl+F)"
-            title="在 PDF 中搜索 (Ctrl+F)"
-            className={cn(
-              'press grid h-8 w-8 place-items-center rounded-lg transition-colors',
-              pdfSearchOpen
-                ? 'bg-accent-50 text-accent-700'
-                : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
-            )}
-          >
-            <Icon name="search" className="h-3.5 w-3.5" />
-          </button>
-          <span className="mx-0.5 hidden h-4 w-px bg-line sm:inline-block" />
-          <div className="hidden items-center gap-0.5 sm:flex">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(ZOOM_MIN, Math.round((z - ZOOM_STEP) * 10) / 10))}
-              aria-label="缩小"
-              className="press grid h-7 w-7 place-items-center rounded-md text-ink-600 hover:bg-black/[0.05]"
-            >
-              −
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              className="press rounded-md px-1.5 py-0.5 font-mono text-micro tabular-nums text-ink-500 hover:bg-black/[0.05]"
-              title="重置缩放"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(ZOOM_MAX, Math.round((z + ZOOM_STEP) * 10) / 10))}
-              aria-label="放大"
-              className="press grid h-7 w-7 place-items-center rounded-md text-ink-600 hover:bg-black/[0.05]"
-            >
-              +
-            </button>
-          </div>
-          <div className="flex items-center gap-0.5 rounded-lg bg-paper-deep px-1.5 py-0.5">
+
+          <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-paper-deep px-1 py-0.5">
             <button
               type="button"
               disabled={currentPage <= 1}
@@ -783,7 +709,7 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
                   setPageInputOpen(true);
                 }}
                 title="点击输入页码跳转"
-                className="press rounded px-1 py-0.5 font-mono text-micro tabular-nums text-ink-600 hover:bg-black/[0.06]"
+                className="press rounded px-1.5 py-0.5 font-mono text-micro tabular-nums text-ink-600 hover:bg-black/[0.06]"
               >
                 {currentPage}/{pdfDoc?.numPages ?? pageCount}
               </button>
@@ -798,6 +724,55 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
               <Icon name="chevronRight" className="h-3.5 w-3.5" />
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPdfSearchOpen((v) => !v);
+              window.setTimeout(() => pdfSearchInputRef.current?.focus(), 20);
+            }}
+            aria-label="在 PDF 中搜索 (Ctrl+F)"
+            title="在 PDF 中搜索 (Ctrl+F)"
+            className={cn(
+              'press grid h-8 w-8 shrink-0 place-items-center rounded-lg transition-colors',
+              pdfSearchOpen
+                ? 'bg-accent-50 text-accent-700'
+                : 'text-ink-500 hover:bg-black/[0.05] hover:text-ink-900',
+            )}
+          >
+            <Icon name="search" className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* 右侧：在当前页建卡（手写卡 / 笔记卡）+ 对照白板 + 视图操作 */}
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => createHandwritingCardOnPage(currentPage)}
+            title="在当前页新建手写卡片（写入主库并锚定到本页）"
+            className="press inline-flex h-8 items-center gap-1 rounded-lg bg-accent-50 px-2.5 text-caption font-medium text-accent-700 hover:bg-accent-100"
+          >
+            <Icon name="pen" className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">手写卡</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => createTextCardOnPage(currentPage)}
+            title="在当前页新建笔记卡片"
+            className="press inline-flex h-8 items-center gap-1 rounded-lg bg-paper-deep px-2.5 text-caption font-medium text-ink-700 hover:bg-line-soft"
+          >
+            <Icon name="plus" className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">笔记卡</span>
+          </button>
+          <button
+            type="button"
+            onClick={openPairedBoardSplit}
+            title="在右侧分屏打开同库白板，边读 PDF 边可视化整理摘录卡片"
+            className="press inline-flex h-8 items-center gap-1 rounded-lg bg-paper-deep px-2 text-caption font-medium text-ink-700 hover:bg-accent-50 hover:text-accent-700"
+          >
+            <Icon name="board" className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">对照白板</span>
+          </button>
           {viewActionsSlot ? (
             <>
               <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
@@ -887,32 +862,76 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
             aria-label="本 PDF 卡片列表"
             className="z-20 flex w-64 shrink-0 flex-col border-r border-line bg-surface/96 shadow-card backdrop-blur-md max-[759px]:absolute max-[759px]:inset-y-0 max-[759px]:left-0"
           >
-            <div className="flex items-center justify-between border-b border-line-soft px-3 py-2.5">
-              <div className="min-w-0">
-                <p className="truncate text-caption font-semibold text-ink-900">
-                  摘录与手写卡（{viewCards.length}）
-                </p>
-                {pdfMeta ? (
-                  <p className="truncate text-micro text-ink-400">
-                    {pdfMeta.fileName}
-                    {pdfMeta.fileSize ? ` · ${formatBytes(pdfMeta.fileSize)}` : ''}
-                  </p>
-                ) : null}
+            <div className="flex items-center justify-between border-b border-line-soft px-3 py-2">
+              <div className="flex items-center gap-1 rounded-lg bg-paper-deep p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab('cards')}
+                  className={cn(
+                    'press rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors',
+                    drawerTab === 'cards'
+                      ? 'bg-surface text-ink-950 shadow-hairline'
+                      : 'text-ink-500 hover:text-ink-900',
+                  )}
+                >
+                  摘录 ({viewCards.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab('outline')}
+                  className={cn(
+                    'press rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors',
+                    drawerTab === 'outline'
+                      ? 'bg-surface text-ink-950 shadow-hairline'
+                      : 'text-ink-500 hover:text-ink-900',
+                  )}
+                >
+                  目录 {pdfOutline.length > 0 ? `(${pdfOutline.length})` : ''}
+                </button>
               </div>
               <button
                 type="button"
                 onClick={() => setCardsDrawerOpen(false)}
-                aria-label="关闭卡片列表"
+                aria-label="关闭侧边栏"
                 className="press grid h-7 w-7 place-items-center rounded-lg text-ink-400 hover:bg-black/[0.05]"
               >
                 <Icon name="close" className="h-4 w-4" />
               </button>
             </div>
 
+            {drawerTab === 'outline' ? (
+              <div className="no-scrollbar flex-1 space-y-0.5 overflow-y-auto p-2">
+                {pdfOutline.length === 0 ? (
+                  <p className="px-2 py-8 text-center text-caption text-ink-400">
+                    该 PDF 未内嵌章节目录书签。
+                  </p>
+                ) : (
+                  pdfOutline.map((entry, idx) => (
+                    <button
+                      key={`${entry.page}-${idx}`}
+                      type="button"
+                      onClick={() => jumpToPage(entry.page)}
+                      style={{ paddingLeft: `${8 + entry.level * 12}px` }}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-[12px] transition-colors hover:bg-paper-deep',
+                        currentPage === entry.page
+                          ? 'bg-accent-50 font-semibold text-accent-700'
+                          : 'text-ink-700',
+                      )}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{entry.title}</span>
+                      <span className="shrink-0 font-mono text-[10.5px] text-ink-400">
+                        {entry.page}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            ) : (
             <div className="no-scrollbar flex-1 space-y-3 overflow-y-auto p-2.5">
               {cardsByPage.length === 0 ? (
                 <p className="px-2 py-6 text-center text-caption text-ink-400">
-                  还没有挂载卡片。点顶栏「手写卡」「笔记卡」或「框选摘录」，内容会同时沉淀到主库卡片流。
+                  还没有挂载卡片。点顶栏「手写卡」「笔记卡」或底栏「框选摘录」，内容会同时沉淀到主库卡片流。
                 </p>
               ) : (
                 cardsByPage.map((group) => (
@@ -930,6 +949,20 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
                         key={item.id}
                         className="group flex items-start gap-1 rounded-xl border border-line-soft bg-paper/70 px-2.5 py-2 transition-colors hover:border-accent-300 hover:bg-accent-50/40"
                       >
+                        {item.highlightColor ? (
+                          <span
+                            className={cn(
+                              'mt-1.5 h-2 w-2 shrink-0 rounded-full',
+                              item.highlightColor === 'amber'
+                                ? 'bg-amber-400'
+                                : item.highlightColor === 'jade'
+                                  ? 'bg-emerald-500'
+                                  : item.highlightColor === 'rose'
+                                    ? 'bg-rose-500'
+                                    : 'bg-sky-500',
+                            )}
+                          />
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => {
@@ -941,6 +974,19 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
                         >
                           <p className="line-clamp-2 text-caption font-medium text-ink-800">{cardLabel(card)}</p>
                         </button>
+                        {splitBoardViewId ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              actions.mountCardToView(splitBoardViewId, card.id);
+                            }}
+                            title="一键发送到右侧对照白板"
+                            className="press mt-0.5 rounded-md bg-accent-50 px-1.5 py-0.5 text-[10.5px] font-medium text-accent-700 opacity-0 transition-opacity hover:bg-accent-100 group-hover:opacity-100 focus-visible:opacity-100"
+                          >
+                            →白板
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -959,6 +1005,7 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
                 ))
               )}
             </div>
+            )}
           </aside>
         ) : null}
 
@@ -966,7 +1013,7 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="flex-1 overflow-auto px-3 py-4 sm:px-5"
+          className="flex-1 overflow-auto px-3 pb-20 pt-4 sm:px-5"
         >
           {loading ? (
             <div className="grid h-full place-items-center text-body text-ink-400">正在加载本地 PDF…</div>
@@ -1036,6 +1083,7 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
                   penOnly={penOnly}
                   mountedCards={cardsMapByPage.get(pageNumber) ?? EMPTY_MOUNTED_CARDS}
                   highlightedCardId={highlightedCardId}
+                  searchQuery={pdfSearchOpen ? pdfSearchQuery : ''}
                   onOpenCard={handleOpenCardPeek}
                   onOpenPageCards={() => setCardsDrawerOpen(true)}
                   onCropExcerpt={handleCropExcerpt}
@@ -1048,6 +1096,146 @@ export function PdfView({ activeView, viewActionsSlot }: PdfViewProps) {
             </div>
           ) : null}
         </div>
+      </div>
+
+      {/* 底部居中浮动标注工具坞（与白板工具坞统一空间规范） */}
+      <div
+        data-board-chrome="true"
+        data-pdf-dock="true"
+        aria-label="PDF 批注工具栏"
+        className="pointer-events-auto absolute bottom-3 left-1/2 z-20 -translate-x-1/2"
+      >
+        {(tool === 'pen' || tool === 'highlighter' || tool === 'eraser') ? (
+          <div className="animate-pop-in absolute bottom-full left-1/2 mb-1.5 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-xl border border-line bg-surface/95 px-2.5 py-1.5 shadow-float backdrop-blur-md">
+            {(tool === 'pen' || tool === 'highlighter') ? (
+              <>
+                <div className="flex items-center gap-1">
+                  {palette.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => (tool === 'highlighter' ? setHighlighterColor(c.color) : setPenColor(c.color))}
+                      aria-label={c.label}
+                      title={c.label}
+                      className={cn(
+                        'h-4 w-4 rounded-full border transition-transform',
+                        activeColor === c.color
+                          ? 'scale-115 border-ink-900 ring-2 ring-accent-200'
+                          : 'border-black/15',
+                      )}
+                      style={{ backgroundColor: c.color }}
+                    />
+                  ))}
+                </div>
+                <span className="h-4 w-px bg-line" aria-hidden="true" />
+                <div className="flex items-center gap-0.5">
+                  {(tool === 'highlighter' ? HIGHLIGHTER_SIZES : PEN_SIZES).map((sz, idx) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => (tool === 'highlighter' ? setHighlighterSize(sz) : setPenSize(sz))}
+                      aria-label={`笔宽 ${idx + 1}`}
+                      className={cn(
+                        'grid h-6 w-6 place-items-center rounded-md',
+                        activeSize === sz ? 'bg-accent-100 text-accent-700' : 'text-ink-400 hover:bg-black/[0.05]',
+                      )}
+                    >
+                      <span
+                        className="rounded-full bg-current"
+                        style={{ width: `${4 + idx * 3}px`, height: `${4 + idx * 3}px` }}
+                      />
+                    </button>
+                  ))}
+                </div>
+                <span className="h-4 w-px bg-line" aria-hidden="true" />
+              </>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setPenOnly((v) => !v)}
+              title={penOnly ? '已开启仅手写笔防误触（手指可直接滚动缩放）' : '点击开启仅手写笔防误触'}
+              className={cn(
+                'press rounded-lg px-2 py-0.5 text-micro font-medium transition-colors',
+                penOnly ? 'bg-accent-600 text-white' : 'bg-black/[0.05] text-ink-600 hover:bg-black/[0.08]',
+              )}
+            >
+              {penOnly ? '仅笔' : '笔+触'}
+            </button>
+          </div>
+        ) : null}
+
+        <div className="flex items-center gap-0.5 rounded-2xl border border-line bg-surface/95 p-1 shadow-float backdrop-blur-md">
+          {(
+            [
+              { id: 'read', icon: 'hand', label: '阅读' },
+              { id: 'pen', icon: 'pen', label: '钢笔' },
+              { id: 'highlighter', icon: 'highlighter', label: '荧光笔' },
+              { id: 'eraser', icon: 'eraser', label: '橡皮' },
+              { id: 'crop', icon: 'crop', label: '框选摘录' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTool(item.id)}
+              aria-pressed={tool === item.id}
+              title={item.label}
+              className={cn(
+                'press inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-caption font-medium transition-colors',
+                tool === item.id
+                  ? 'bg-ink-900 text-white'
+                  : 'text-ink-600 hover:bg-black/[0.05] hover:text-ink-900',
+              )}
+            >
+              <Icon name={item.icon} className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden min-[520px]:inline">{item.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 右下角统一缩放胶囊（与白板 / 导图 / 图谱位置一致） */}
+      <div
+        data-board-chrome="true"
+        aria-label="PDF 缩放"
+        className="pointer-events-auto absolute bottom-3 right-3 z-20 hidden items-center gap-0.5 rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur min-[640px]:flex"
+      >
+        <button
+          type="button"
+          onClick={() => setZoom((z) => Math.max(ZOOM_MIN, Math.round((z - ZOOM_STEP) * 10) / 10))}
+          aria-label="缩小"
+          disabled={zoom <= ZOOM_MIN}
+          className="press grid h-7 w-7 place-items-center rounded-lg font-mono text-caption text-ink-600 hover:bg-paper-deep disabled:opacity-30"
+        >
+          −
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoom(1)}
+          title="重置缩放至 100%"
+          className="press min-w-[2.8rem] rounded-lg px-1 py-0.5 text-center font-mono text-micro tabular-nums text-ink-500 hover:bg-paper-deep hover:text-ink-900"
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoom((z) => Math.min(ZOOM_MAX, Math.round((z + ZOOM_STEP) * 10) / 10))}
+          aria-label="放大"
+          disabled={zoom >= ZOOM_MAX}
+          className="press grid h-7 w-7 place-items-center rounded-lg font-mono text-caption text-ink-600 hover:bg-paper-deep disabled:opacity-30"
+        >
+          +
+        </button>
+        <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+        <button
+          type="button"
+          onClick={() => setZoom(1)}
+          aria-label="适配页宽"
+          title="适配页宽 (100%)"
+          className="press grid h-7 w-7 place-items-center rounded-lg text-ink-600 hover:bg-paper-deep hover:text-ink-950"
+        >
+          <Icon name="expand" className="h-3.5 w-3.5" />
+        </button>
       </div>
     </div>
   );
@@ -1070,10 +1258,16 @@ interface PdfPageSurfaceProps {
   penOnly: boolean;
   mountedCards: ReadonlyArray<{ item: ViewCardItem; card: Card }>;
   highlightedCardId: string | null;
+  searchQuery?: string;
   onOpenCard: (cardId: string) => void;
   onOpenPageCards: () => void;
   onCropExcerpt: (page: number, rect: PdfAnchorRect, imageDataUrl: string) => void;
-  onTextExcerpt: (page: number, rect: PdfAnchorRect, selectedText: string) => void;
+  onTextExcerpt: (
+    page: number,
+    rect: PdfAnchorRect,
+    selectedText: string,
+    highlightColor?: 'amber' | 'jade' | 'accent' | 'rose',
+  ) => void;
   onAskAiSelection: (page: number, selectedText: string) => void;
   onCopyNotice: (message: string) => void;
   registerPageNode: (pageNumber: number, node: HTMLDivElement | null) => void;
@@ -1100,6 +1294,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
   penOnly,
   mountedCards,
   highlightedCardId,
+  searchQuery,
   onOpenCard,
   onOpenPageCards,
   onCropExcerpt,
@@ -1122,6 +1317,24 @@ const PdfPageSurface = memo(function PdfPageSurface({
 
   // P1-3：阅读态划词浮条状态
   const [textSel, setTextSel] = useState<TextSelectionDraft | null>(null);
+  const [textLayerReadyRev, setTextLayerReadyRev] = useState(0);
+
+  // Heptabase Pro：页内关键词高亮（直接在渲染好的文本层 span 上标记命中项）
+  useEffect(() => {
+    const container = textLayerRef.current;
+    if (!container) return;
+    const q = (searchQuery ?? '').trim().toLowerCase();
+    const spans = container.querySelectorAll<HTMLElement>('span');
+    for (const span of spans) {
+      if (q && (span.textContent ?? '').toLowerCase().includes(q)) {
+        span.style.backgroundColor = 'rgba(250, 204, 21, 0.42)';
+        span.style.borderRadius = '2px';
+      } else if (span.style.backgroundColor) {
+        span.style.backgroundColor = '';
+        span.style.borderRadius = '';
+      }
+    }
+  }, [searchQuery, textLayerReadyRev, isInWindow]);
 
   useEffect(() => {
     if (tool !== 'read' || !isInWindow) setTextSel(null);
@@ -1200,6 +1413,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
           const cssViewport = page.getViewport({ scale: cssScale });
           textLayerTask = await renderPdfTextLayer(page, textContainer, cssViewport);
           await textLayerTask.promise;
+          if (!cancelled) setTextLayerReadyRev((n) => n + 1);
         }
       } catch {
         /* 取消渲染或缩放切换属正常情况 */
@@ -1278,9 +1492,21 @@ const PdfPageSurface = memo(function PdfPageSurface({
     });
   }, [tool]);
 
-  const highlightSelectionAndExcerpt = useCallback(
-    (draft: TextSelectionDraft) => {
-      // 把选区每一行转换成荧光笔矢量笔画，写入本页旁路墨迹层
+  const PDF_HL_COLORS = [
+    { key: 'amber' as const, hex: '#facc15', dot: 'bg-amber-400', label: '黄' },
+    { key: 'jade' as const, hex: '#34d399', dot: 'bg-emerald-400', label: '绿' },
+    { key: 'accent' as const, hex: '#60a5fa', dot: 'bg-sky-400', label: '蓝' },
+    { key: 'rose' as const, hex: '#fb7185', dot: 'bg-rose-400', label: '红' },
+  ];
+
+  const applySelectionHighlight = useCallback(
+    (
+      draft: TextSelectionDraft,
+      hlColor: 'amber' | 'jade' | 'accent' | 'rose',
+      alsoCreateCard: boolean,
+    ) => {
+      const hex = PDF_HL_COLORS.find((c) => c.key === hlColor)?.hex ?? HIGHLIGHTER_PALETTE[0].color;
+      // 把选区每一行转换成彩色荧光笔矢量笔画，写入本页旁路墨迹层
       const added: InkStroke[] = draft.lineRects.map((r) => {
         const yMid = (r.y + r.height / 2) * baseSize.height;
         const x1 = r.x * baseSize.width;
@@ -1289,9 +1515,9 @@ const PdfPageSurface = memo(function PdfPageSurface({
         return {
           id: newId('st'),
           tool: 'highlighter',
-          color: HIGHLIGHTER_PALETTE[0].color,
+          color: hex,
           size: strokeWidth,
-          opacity: 0.35,
+          opacity: 0.36,
           points: [
             [x1, yMid, 0.5],
             [(x1 + x2) / 2, yMid, 0.5],
@@ -1300,11 +1526,15 @@ const PdfPageSurface = memo(function PdfPageSurface({
         };
       });
       handleStrokesChange([...strokesRef.current, ...added]);
-      onTextExcerpt(pageNumber, draft.anchorRect, draft.text);
+      if (alsoCreateCard) {
+        onTextExcerpt(pageNumber, draft.anchorRect, draft.text, hlColor);
+      } else {
+        onCopyNotice('已添加高亮标注');
+      }
       window.getSelection()?.removeAllRanges();
       setTextSel(null);
     },
-    [baseSize.height, baseSize.width, handleStrokesChange, onTextExcerpt, pageNumber],
+    [baseSize.height, baseSize.width, handleStrokesChange, onCopyNotice, onTextExcerpt, pageNumber],
   );
 
   // 框选摘录指针处理
@@ -1439,7 +1669,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
         )}
       />
 
-      {/* 1.6 P1-3 划词浮动操作条 */}
+      {/* 1.6 P1-3 + Heptabase Pro：划词浮动操作条（4 色仅高亮 / 高亮+摘卡 / 摘卡 / 问AI / 复制） */}
       {tool === 'read' && textSel ? (
         <div
           style={{
@@ -1449,6 +1679,29 @@ const PdfPageSurface = memo(function PdfPageSurface({
           onMouseDown={(e) => e.preventDefault()}
           className="animate-pop-in absolute z-30 flex -translate-x-1/2 -translate-y-[calc(100%+8px)] items-center gap-0.5 rounded-xl border border-line bg-surface/98 p-1 shadow-float backdrop-blur"
         >
+          <div className="flex items-center gap-1 px-1" title="点击颜色直接高亮（Shift+点击同步摘卡）">
+            {PDF_HL_COLORS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                onClick={(e) => applySelectionHighlight(textSel, c.key, e.shiftKey)}
+                title={`${c.label}色高亮（Shift+点击同时摘成卡片）`}
+                className={cn(
+                  'press h-4 w-4 rounded-full border border-black/15 transition-transform hover:scale-115',
+                  c.dot,
+                )}
+              />
+            ))}
+          </div>
+          <span className="mx-0.5 h-4 w-px bg-line" />
+          <button
+            type="button"
+            onClick={() => applySelectionHighlight(textSel, 'amber', true)}
+            className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium text-amber-800 hover:bg-amber-50"
+          >
+            <Icon name="highlighter" className="h-3.5 w-3.5 text-amber-600" />
+            高亮+摘卡
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -1459,15 +1712,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
             className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium text-ink-800 hover:bg-paper-deep"
           >
             <Icon name="cards" className="h-3.5 w-3.5 text-accent-600" />
-            摘成卡片
-          </button>
-          <button
-            type="button"
-            onClick={() => highlightSelectionAndExcerpt(textSel)}
-            className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium text-amber-800 hover:bg-amber-50"
-          >
-            <Icon name="highlighter" className="h-3.5 w-3.5 text-amber-600" />
-            高亮+摘卡
+            摘卡
           </button>
           <button
             type="button"
@@ -1479,7 +1724,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
             className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium text-accent-700 hover:bg-accent-50"
           >
             <Icon name="sparkles" className="h-3.5 w-3.5" />
-            翻译 / 问 AI
+            问 AI
           </button>
           <button
             type="button"
@@ -1499,7 +1744,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
         </div>
       ) : null}
 
-      {/* 2. 本页锚定卡片的框选高亮与点击入口 */}
+      {/* 2. 本页锚定卡片的框选高亮与点击入口（按 highlightColor 语义着色） */}
       {mountedCards.map(({ item, card }) =>
         item.anchorRect ? (
           <button
@@ -1517,11 +1762,28 @@ const PdfPageSurface = memo(function PdfPageSurface({
               'absolute rounded border transition-all',
               highlightedCardId === card.id
                 ? 'border-2 border-rose-500 bg-rose-400/20 ring-4 ring-rose-400/35'
-                : 'border-accent-500/70 bg-accent-400/12 hover:bg-accent-400/22',
+                : item.highlightColor === 'amber'
+                  ? 'border-amber-500/75 bg-amber-400/18 hover:bg-amber-400/28'
+                  : item.highlightColor === 'jade'
+                    ? 'border-emerald-500/75 bg-emerald-400/18 hover:bg-emerald-400/28'
+                    : item.highlightColor === 'rose'
+                      ? 'border-rose-500/75 bg-rose-400/18 hover:bg-rose-400/28'
+                      : 'border-accent-500/70 bg-accent-400/12 hover:bg-accent-400/22',
               tool !== 'read' && 'pointer-events-none',
             )}
           >
-            <span className="absolute -right-1.5 -top-2.5 rounded-full bg-accent-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-hairline">
+            <span
+              className={cn(
+                'absolute -right-1.5 -top-2.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-hairline',
+                item.highlightColor === 'amber'
+                  ? 'bg-amber-500'
+                  : item.highlightColor === 'jade'
+                    ? 'bg-emerald-600'
+                    : item.highlightColor === 'rose'
+                      ? 'bg-rose-600'
+                      : 'bg-accent-600',
+              )}
+            >
               卡
             </span>
           </button>

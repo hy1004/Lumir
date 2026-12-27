@@ -17,6 +17,7 @@ import { useMemo, useState } from 'react';
 import { useApp } from '@/app/store';
 import { selectHeatmap } from '@/domain/selectors';
 import { formatMonthDay } from '@/lib/date';
+import { useI18n } from '@/i18n';
 import { cn } from './ui';
 
 /**
@@ -49,13 +50,14 @@ export interface MemoHeatmapProps {
 
 export function MemoHeatmap({ selectedDate, onSelectDate, className }: MemoHeatmapProps) {
   const { state } = useApp();
+  const { lang, t } = useI18n();
   const heat = useMemo(() => selectHeatmap(state.db.cards), [state.db.cards]);
 
   // 桌面悬停提示；触屏没有 hover，会自然回落到 selectedDate
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const hoverKey = hoveredKey && hoveredKey !== selectedDate ? hoveredKey : null;
 
-  const WEEKDAY_LABELS = ['一', '', '三', '', '五', '', '日'] as const;
+  const WEEKDAY_LABELS = lang === 'en' ? (['M', '', 'W', '', 'F', '', 'S'] as const) : (['一', '', '三', '', '五', '', '日'] as const);
 
   return (
     <div className={cn('min-w-0', className)}>
@@ -66,7 +68,14 @@ export function MemoHeatmap({ selectedDate, onSelectDate, className }: MemoHeatm
           <div className="flex items-end gap-1.5" aria-hidden="true">
             <span className="w-4 shrink-0" />
             <div className="relative h-3.5 flex-1 text-[10.5px] leading-none text-ink-400">
-              {heat.monthLabels.map((month) => (
+              {heat.monthLabels.map((month) => {
+                const mNum = Number.parseInt(month.label, 10);
+                const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                const displayLabel =
+                  lang === 'en' && Number.isFinite(mNum) && mNum >= 1 && mNum <= 12
+                    ? EN_MONTHS[mNum - 1]
+                    : month.label;
+                return (
                 <span
                   key={month.weekIndex}
                   className="absolute top-0 whitespace-nowrap"
@@ -76,9 +85,10 @@ export function MemoHeatmap({ selectedDate, onSelectDate, className }: MemoHeatm
                       : { left: `${(month.weekIndex / 12) * 100}%` }
                   }
                 >
-                  {month.label}
+                  {displayLabel}
                 </span>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -97,7 +107,7 @@ export function MemoHeatmap({ selectedDate, onSelectDate, className }: MemoHeatm
 
             <div
               role="group"
-              aria-label="最近 12 周记录热力图"
+              aria-label={t('最近 12 周记录热力图', 'Last 12 weeks activity heatmap')}
               className="flex gap-1"
               onMouseLeave={() => setHoveredKey(null)}
             >
@@ -115,14 +125,14 @@ export function MemoHeatmap({ selectedDate, onSelectDate, className }: MemoHeatm
                         data-count={cell.count}
                         aria-label={
                           cell.isFuture
-                            ? `${formatMonthDay(cell.dateKey)}，未来日期`
-                            : `${formatMonthDay(cell.dateKey)}，记了 ${cell.count} 条`
+                            ? t(`${formatMonthDay(cell.dateKey, lang)}，未来日期`, `${formatMonthDay(cell.dateKey, lang)}, future date`)
+                            : t(`${formatMonthDay(cell.dateKey, lang)}，记了 ${cell.count} 条`, `${formatMonthDay(cell.dateKey, lang)}, ${cell.count} notes`)
                         }
                         aria-current={isSelected ? 'date' : undefined}
                         title={
                           cell.isFuture
-                            ? `${formatMonthDay(cell.dateKey)} · 未来`
-                            : `${formatMonthDay(cell.dateKey)} · 记了 ${cell.count} 条`
+                            ? t(`${formatMonthDay(cell.dateKey, lang)} · 未来`, `${formatMonthDay(cell.dateKey, lang)} · future`)
+                            : t(`${formatMonthDay(cell.dateKey, lang)} · 记了 ${cell.count} 条`, `${formatMonthDay(cell.dateKey, lang)} · ${cell.count} notes`)
                         }
                         onMouseEnter={() => setHoveredKey(cell.dateKey)}
                         onFocus={() => setHoveredKey(cell.dateKey)}
@@ -155,32 +165,32 @@ export function MemoHeatmap({ selectedDate, onSelectDate, className }: MemoHeatm
         <span className={cn('min-w-0 flex-1', hoverKey ? 'truncate' : '')}>
           {hoverKey ? (
             <>
-              <span className="font-medium text-ink-700">{formatMonthDay(hoverKey)}</span>
-              <span className="text-ink-400"> · 记了 </span>
+              <span className="font-medium text-ink-700">{formatMonthDay(hoverKey, lang)}</span>
+              <span className="text-ink-400">{t(' · 记了 ', ' · ')}</span>
               <span className="font-mono font-semibold tabular-nums text-jade-700">
                 {heat.countByDay[hoverKey] ?? 0}
               </span>
-              <span className="text-ink-400"> 条</span>
+              <span className="text-ink-400">{t(' 条', ' notes')}</span>
             </>
           ) : selectedDate ? (
             <>
-              <span className="text-ink-400">正在看 </span>
-              <span className="font-medium text-ink-700">{formatMonthDay(selectedDate)}</span>
-              <span className="text-ink-400"> · 点同一格回到今天</span>
+              <span className="text-ink-400">{t('正在看 ', 'Viewing ')}</span>
+              <span className="font-medium text-ink-700">{formatMonthDay(selectedDate, lang)}</span>
+              <span className="text-ink-400">{t(' · 点同一格回到今天', ' · click again for today')}</span>
             </>
           ) : (
-            <span className="text-ink-400">点格子按日回看</span>
+            <span className="text-ink-400">{t('点格子按日回看', 'Click a day to filter')}</span>
           )}
         </span>
         <span className="flex shrink-0 items-center gap-[3px] pl-1 text-ink-400" aria-hidden="true">
-          <span className="mr-0.5">少</span>
+          <span className="mr-0.5">{t('少', 'Less')}</span>
           {CELL_TONES.map((tone, index) => (
             <span
               key={tone.bg}
               className={cn('h-2.5 w-2.5 rounded-[2px]', tone.bg, index === 0 && 'border border-line-soft')}
             />
           ))}
-          <span className="ml-0.5">多</span>
+          <span className="ml-0.5">{t('多', 'More')}</span>
         </span>
       </div>
     </div>

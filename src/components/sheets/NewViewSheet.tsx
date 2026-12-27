@@ -18,23 +18,27 @@ import { Button, Input, cn } from '@/components/ui';
 import { formatBytes, importPdfFileToAsset, stripPdfExtension } from '@/lib/pdf';
 import { selectLibraryFolderTree } from '@/domain/selectors';
 import type { ViewType } from '@/domain/types';
+import { useI18n } from '@/i18n';
 
 interface ViewTypeOption {
   type: ViewType;
   icon: IconName;
-  title: string;
-  description: string;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
 }
 
 const VIEW_TYPE_OPTIONS: ViewTypeOption[] = [
-  { type: 'board', icon: 'board', title: '自由白板', description: '空间聚类连线与手写' },
-  { type: 'mindmap', icon: 'mindmap', title: '思维导图', description: '树状体系拆解' },
-  { type: 'kanban', icon: 'kanban', title: '多列看板', description: '推进与横向对照' },
-  { type: 'pdf', icon: 'pdf', title: 'PDF 阅读', description: '批注与摘录成卡' },
+  { type: 'board', icon: 'board', titleZh: '自由白板', titleEn: 'Whiteboard', descZh: '空间聚类连线与手写', descEn: 'Spatial canvas, links & ink' },
+  { type: 'mindmap', icon: 'mindmap', titleZh: '思维导图', titleEn: 'Mindmap', descZh: '树状体系拆解', descEn: 'Hierarchical tree breakdown' },
+  { type: 'kanban', icon: 'kanban', titleZh: '多列看板', titleEn: 'Kanban', descZh: '推进与横向对照', descEn: 'Stages & workflow columns' },
+  { type: 'pdf', icon: 'pdf', titleZh: 'PDF 阅读', titleEn: 'PDF Reader', descZh: '批注与摘录成卡', descEn: 'Annotate & excerpt to cards' },
 ];
 
 export function NewViewSheet() {
   const { state, actions, view } = useApp();
+  const { lang, t, viewType: viewTypeLabelFn } = useI18n();
   const open = state.ui.newViewOpen;
   const [title, setTitle] = useState('');
   const [viewType, setViewType] = useState<ViewType>('board');
@@ -90,23 +94,32 @@ export function NewViewSheet() {
       open={open}
       onClose={actions.closeNewViewSheet}
       size="md"
-      title={`在「${library.title}」新建视图`}
-      subtitle="同一批卡片可按不同维度投影为白板、导图、看板，或导入 PDF 边读边摘录"
+      title={t(`在「${library.title}」新建视图`, `New View in "${library.title}"`)}
+      subtitle={t(
+        '同一批卡片可按不同维度投影为白板、导图、看板，或导入 PDF 边读边摘录',
+        'Project the same cards as a board, mindmap, kanban, or PDF study space.',
+      )}
       footer={
         <div className="flex items-center justify-end gap-2">
           <Button variant="ghost" size="sm" onClick={actions.closeNewViewSheet}>
-            取消
+            {t('取消', 'Cancel')}
           </Button>
           <Button variant="solid" size="sm" onClick={() => void submit()} disabled={!canSubmit}>
-            {busy ? '正在解析 PDF…' : viewType === 'pdf' ? '导入并打开 PDF' : '创建并进入视图'}
+            {busy
+              ? t('正在解析 PDF…', 'Parsing PDF…')
+              : viewType === 'pdf'
+                ? t('导入并打开 PDF', 'Import & Open PDF')
+                : t('创建并进入视图', 'Create & Open View')}
           </Button>
         </div>
       }
     >
       <div className="space-y-3 px-5 py-4">
-        <div role="radiogroup" aria-label="视图类型" className="grid grid-cols-2 gap-2">
+        <div role="radiogroup" aria-label={t('视图类型', 'View Type')} className="grid grid-cols-2 gap-2">
           {VIEW_TYPE_OPTIONS.map((option) => {
             const selected = option.type === viewType;
+            const optionTitle = viewTypeLabelFn(option.type);
+            const optionDesc = lang === 'en' ? option.descEn : option.descZh;
             return (
               <button
                 key={option.type}
@@ -114,7 +127,7 @@ export function NewViewSheet() {
                 role="radio"
                 aria-checked={selected}
                 onClick={() => setViewType(option.type)}
-                aria-label={`${option.title}：${option.description}`}
+                aria-label={`${optionTitle}: ${optionDesc}`}
                 className={cn(
                   'press min-h-[72px] rounded-xl border p-2.5 text-left transition-colors',
                   selected
@@ -126,8 +139,8 @@ export function NewViewSheet() {
                   name={option.icon}
                   className={cn('mb-1 h-4 w-4', selected ? 'text-accent-600' : 'text-ink-400')}
                 />
-                <span className="block text-caption font-bold">{option.title}</span>
-                <span className="mt-0.5 block text-micro text-ink-400">{option.description}</span>
+                <span className="block text-caption font-bold">{optionTitle}</span>
+                <span className="mt-0.5 block text-micro text-ink-400">{optionDesc}</span>
               </button>
             );
           })}
@@ -170,12 +183,12 @@ export function NewViewSheet() {
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-body font-medium text-ink-800">
-                  {pdfFile ? pdfFile.name : '点击或拖拽本地 PDF 文件到此处'}
+                  {pdfFile ? pdfFile.name : t('点击或拖拽本地 PDF 文件到此处', 'Click or drop a local PDF file here')}
                 </span>
                 <span className="block truncate text-micro text-ink-400">
                   {pdfFile
-                    ? `${formatBytes(pdfFile.size)} · 点击可重新选择`
-                    : '最高支持 120MB，存于本机旁路仓库，不拖慢笔记保存'}
+                    ? t(`${formatBytes(pdfFile.size)} · 点击可重新选择`, `${formatBytes(pdfFile.size)} · Click to reselect`)
+                    : t('最高支持 120MB，存于本机旁路仓库，不拖慢笔记保存', 'Up to 120MB, stored locally in asset store')}
                 </span>
               </span>
             </button>
@@ -195,17 +208,17 @@ export function NewViewSheet() {
           }}
           placeholder={
             viewType === 'pdf'
-              ? '输入阅读视图名称（选择文件后自动填充）'
-              : '输入视图名称，如：架构对比白板'
+              ? t('输入阅读视图名称（选择文件后自动填充）', 'Enter PDF view title (auto-filled on file pick)')
+              : t('输入视图名称，如：架构对比白板', 'Enter view title, e.g. Architecture Board')
           }
-          aria-label="视图名称"
+          aria-label={t('视图名称', 'View Title')}
           className="h-10 text-body-lg"
         />
 
         {folderTree.length > 0 ? (
           <div className="flex items-center gap-2">
             <label htmlFor="new-view-folder-select" className="shrink-0 text-caption font-medium text-ink-500">
-              放入文件夹
+              {t('放入文件夹', 'Folder')}
             </label>
             <select
               id="new-view-folder-select"
@@ -213,7 +226,7 @@ export function NewViewSheet() {
               onChange={(event) => setFolderId(event.target.value)}
               className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-paper px-2.5 text-caption text-ink-800 outline-none focus:border-accent-400"
             >
-              <option value="">{library.icon} 主库根目录</option>
+              <option value="">{library.icon} {t('主库根目录', 'Library Root')}</option>
               {folderTree.map((node) => (
                 <option key={node.id} value={node.id}>
                   {'　'.repeat(node.depth)}{node.depth > 0 ? '└ ' : ''}{node.title}
@@ -225,12 +238,12 @@ export function NewViewSheet() {
 
         <p className="text-micro text-ink-400">
           {viewType === 'mindmap'
-            ? '导图会自动生成一个以主库名命名的根分支，卡片挂在分支上。'
+            ? t('导图会自动生成一个以主库名命名的根分支，卡片挂在分支上。', 'Mindmap creates a root branch named after the library.')
             : viewType === 'kanban'
-              ? '看板默认三列：待梳理 / 推进中 / 已沉淀，列可以随时增删。'
+              ? t('看板默认三列：待梳理 / 推进中 / 已沉淀，列可以随时增删。', 'Kanban starts with 3 columns that can be customized anytime.')
               : viewType === 'pdf'
-                ? 'PDF 原件与页上零碎涂鸦存在独立旁路仓；框选摘录和手写便签卡会沉淀到当前主库，可跨视图复用。'
-                : '白板里的卡片可以自由拖动位置、连线，并支持自由手写墨迹层。'}
+                ? t('PDF 原件与页上零碎涂鸦存在独立旁路仓；框选摘录和手写便签卡会沉淀到当前主库，可跨视图复用。', 'PDF files stay in local asset storage while excerpts and note cards live in your library.')
+                : t('白板里的卡片可以自由拖动位置、连线，并支持自由手写墨迹层。', 'Whiteboard cards can be freely arranged, linked, and annotated with ink.')}
         </p>
       </div>
     </Sheet>

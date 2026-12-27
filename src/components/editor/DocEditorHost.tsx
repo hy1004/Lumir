@@ -8,6 +8,7 @@ import { Component, Suspense, lazy, type ErrorInfo, type ReactNode } from 'react
 import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import { Button, IconButton, cn } from '@/components/ui';
+import { useI18n } from '@/i18n';
 import { isInteractiveCard, isNoteCard } from '@/domain/types';
 import { InteractiveCardSheet } from './InteractiveCardSheet';
 
@@ -15,10 +16,13 @@ const DocEditorSheet = lazy(() => import('./DocEditorSheet'));
 
 export interface DocEditorHostProps {
   mode?: 'full' | 'peek' | 'desktop-pane';
+  /** 分屏副窗格中可显式传入独立卡片 id，不依赖全局 editorCardId */
+  cardId?: string;
 }
 
-export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
+export function DocEditorHost({ mode = 'full', cardId: explicitCardId }: DocEditorHostProps) {
   const { state, actions } = useApp();
+  const { lang } = useI18n();
   const inDocRoute = state.ui.route.kind === 'doc';
 
   if (mode === 'desktop-pane') {
@@ -38,9 +42,13 @@ export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
           <div className="grid h-9 w-9 place-items-center rounded-xl bg-paper-deep text-ink-400">
             <Icon name="edit" className="h-4.5 w-4.5" />
           </div>
-          <p className="text-[13px] font-medium text-ink-700">侧栏预览</p>
+          <p className="text-[13px] font-medium text-ink-700">
+            {lang === 'en' ? 'Side Preview' : '侧栏预览'}
+          </p>
           <p className="max-w-[220px] text-[12px] leading-relaxed text-ink-400">
-            点击画布卡片、按住 Alt 点击引用，或点击引用的「侧栏编辑」，即可在此对照阅读与编辑。
+            {lang === 'en'
+              ? 'Click a card on canvas, Alt+click a link, or pick "Edit in Side Pane" to preview and edit here.'
+              : '点击画布卡片、按住 Alt 点击引用，或点击引用的「侧栏编辑」，即可在此对照阅读与编辑。'}
           </p>
         </div>
       );
@@ -48,7 +56,7 @@ export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
     if (isInteractiveCard(peekCard)) {
       return (
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
-          <InteractiveCardSheet key={peekCardId} card={peekCard} peek />
+          <InteractiveCardSheet key={`${peekCardId}:${lang}`} card={peekCard} peek />
         </div>
       );
     }
@@ -57,15 +65,15 @@ export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
         <EditorErrorBoundary onClose={handleClosePeek} peek>
           <Suspense fallback={<EditorLoading onClose={handleClosePeek} peek />}>
-            <DocEditorSheet key={peekCardId} cardId={peekCardId} peek />
+            <DocEditorSheet key={`${peekCardId}:${lang}`} cardId={peekCardId} peek />
           </Suspense>
         </EditorErrorBoundary>
       </div>
     );
   }
 
-  const cardId = state.ui.editorCardId;
-  const editorMode = state.ui.editorMode;
+  const cardId = explicitCardId ?? state.ui.editorCardId;
+  const editorMode = explicitCardId ? 'full' : state.ui.editorMode;
   const card = cardId
     ? state.db.cards.find((item) => item.id === cardId && item.triageStatus !== 'trashed')
     : undefined;
@@ -79,7 +87,7 @@ export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
         data-card-page="true"
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface"
       >
-        <InteractiveCardSheet key={cardId} card={card} />
+        <InteractiveCardSheet key={`${cardId}:${lang}`} card={card} />
       </div>
     );
   }
@@ -93,7 +101,7 @@ export function DocEditorHost({ mode = 'full' }: DocEditorHostProps) {
     >
       <EditorErrorBoundary onClose={actions.closeEditor}>
         <Suspense fallback={<EditorLoading onClose={actions.closeEditor} />}>
-          <DocEditorSheet key={cardId} cardId={cardId} />
+          <DocEditorSheet key={`${cardId}:${lang}`} cardId={cardId} />
         </Suspense>
       </EditorErrorBoundary>
     </div>

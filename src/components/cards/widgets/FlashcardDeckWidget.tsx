@@ -13,6 +13,13 @@ import { Icon } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { Button, EmptyState, cn } from '@/components/ui';
 import { newId } from '@/lib/id';
+import {
+  previewFsrsIntervals,
+  readFsrsFromWidgetState,
+  scheduleFsrsReview,
+  writeFsrsToWidgetState,
+  type FsrsRating,
+} from '@/domain/fsrs';
 import type { InteractiveCard } from '@/domain/types';
 
 export function FlashcardDeckWidget({
@@ -88,13 +95,16 @@ export function FlashcardDeckWidget({
     actions.updateWidgetState(card.id, { ...stored, currentIndex: clamped });
   };
 
-  const markStatus = (status: 'known' | 'review') => {
+  const currentSchedule = current ? readFsrsFromWidgetState(stored, current.id) : null;
+  const fsrsPreview = current ? previewFsrsIntervals(currentSchedule, Date.now(), 'zh') : null;
+
+  const rateFsrs = (rating: FsrsRating) => {
     if (!current) return;
+    const nextSchedule = scheduleFsrsReview(currentSchedule, rating, Date.now());
     const nextIdx = (currentIndex + 1) % total;
     setFlipped(false);
     actions.updateWidgetState(card.id, {
-      ...stored,
-      [`fc_${current.id}`]: status,
+      ...writeFsrsToWidgetState(stored, current.id, nextSchedule, rating),
       currentIndex: nextIdx,
     });
   };
@@ -199,7 +209,7 @@ export function FlashcardDeckWidget({
             type="button"
             onClick={() => setFlipped((v) => !v)}
             className={cn(
-              'press block w-full rounded-xl border p-4 text-left transition-colors',
+              'press block w-full min-w-0 overflow-hidden rounded-xl border p-4 text-left transition-colors',
               flipped
                 ? 'border-accent-200 bg-accent-50/45'
                 : 'border-line bg-paper/75 hover:border-line-strong',
@@ -220,7 +230,7 @@ export function FlashcardDeckWidget({
                 {flipped ? '点此回正面' : '点此翻面'}
               </span>
             </div>
-            <div className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-ink-900">
+            <div className="min-w-0 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-ink-900 [overflow-wrap:anywhere]">
               {renderMathPlainText(flipped ? current.back : current.front, `${current.id}_${flipped ? 'b' : 'f'}`)}
             </div>
           </button>
@@ -257,22 +267,52 @@ export function FlashcardDeckWidget({
               ) : null}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <Button
-                variant={currentStatus === 'review' ? 'solid' : 'outline'}
-                size="xs"
-                onClick={() => markStatus('review')}
-              >
-                需复习
-              </Button>
-              <Button
-                variant={currentStatus === 'known' ? 'solid' : 'soft'}
-                size="xs"
-                onClick={() => markStatus('known')}
-              >
-                <Icon name="check" className="h-3 w-3" />
-                已掌握
-              </Button>
+            <div className="flex flex-wrap items-center justify-end gap-1">
+              {flipped && fsrsPreview ? (
+                (
+                  [
+                    { r: 1 as FsrsRating, label: '重来', cls: 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100' },
+                    { r: 2 as FsrsRating, label: '困难', cls: 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100' },
+                    { r: 3 as FsrsRating, label: '良好', cls: 'border-jade-200 bg-jade-50 text-jade-700 hover:bg-jade-100' },
+                    { r: 4 as FsrsRating, label: '简单', cls: 'border-accent-200 bg-accent-50 text-accent-700 hover:bg-accent-100' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.r}
+                    type="button"
+                    onClick={() => rateFsrs(opt.r)}
+                    className={cn(
+                      'press rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors',
+                      opt.cls,
+                    )}
+                  >
+                    <span>{opt.label}</span>
+                    {!compact ? (
+                      <span className="ml-1 font-mono text-[10px] opacity-75">
+                        {fsrsPreview[opt.r].label}
+                      </span>
+                    ) : null}
+                  </button>
+                ))
+              ) : (
+                <>
+                  <Button
+                    variant={currentStatus === 'review' ? 'solid' : 'outline'}
+                    size="xs"
+                    onClick={() => rateFsrs(2)}
+                  >
+                    需复习
+                  </Button>
+                  <Button
+                    variant={currentStatus === 'known' ? 'solid' : 'soft'}
+                    size="xs"
+                    onClick={() => rateFsrs(3)}
+                  >
+                    <Icon name="check" className="h-3 w-3" />
+                    已掌握
+                  </Button>
+                </>
+              )}
             </div>
           </div>
         </>

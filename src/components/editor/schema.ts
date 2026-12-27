@@ -8,7 +8,7 @@
 
 import { BlockNoteSchema, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
 import type { PartialBlock } from '@blocknote/core';
-import { CalloutBlock, InkBlock, StatusBlock } from './blocks';
+import { CalloutBlock, InkBlock, StatusBlock, TocBlock } from './blocks';
 import { CardEmbedBlock, CardLinkInline } from './CardRefSpecs';
 import { InlineMathInline, MathBlock } from './MathSpecs';
 
@@ -17,6 +17,7 @@ export const schema = BlockNoteSchema.create({
     ...defaultBlockSpecs,
     callout: CalloutBlock(),
     status: StatusBlock(),
+    toc: TocBlock(),
     ink: InkBlock(),
     math: MathBlock(),
     cardEmbed: CardEmbedBlock(),

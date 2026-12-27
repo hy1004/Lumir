@@ -1,5 +1,7 @@
 mod mcp;
+mod s3;
 mod vault;
+mod web_clipper;
 mod webdav;
 
 use std::sync::Arc;
@@ -34,6 +36,10 @@ pub fn run() {
             vault::vault_put_pdf_text,
             vault::vault_list_backups,
             vault::vault_read_backup,
+            vault::vault_read_sync_base,
+            vault::vault_write_sync_base,
+            vault::vault_check_external_change,
+            vault::vault_save_external_backup,
             webdav::webdav_get_config,
             webdav::webdav_set_config,
             webdav::webdav_test_connection,
@@ -46,6 +52,7 @@ pub fn run() {
             mcp::mcp_get_logs,
             mcp::mcp_clear_logs,
             mcp::mcp_focus_window,
+            web_clipper::web_clip_fetch_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

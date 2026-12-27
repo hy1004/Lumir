@@ -39,6 +39,16 @@
   padding: 3px 0;
 }
 
+/* 打字机 + 专注写作模式：轻微压暗非悬停段落，突出当前阅读焦点 */
+.lumir-typewriter-focus .bn-container.crystal-editor .bn-editor > .bn-block-group > .bn-block-outer {
+  opacity: 0.58;
+  transition: opacity 160ms ease;
+}
+.lumir-typewriter-focus .bn-container.crystal-editor .bn-editor > .bn-block-group > .bn-block-outer:hover,
+.lumir-typewriter-focus .bn-container.crystal-editor .bn-editor > .bn-block-group > .bn-block-outer:focus-within {
+  opacity: 1;
+}
+
 /* 标题的层级：24 / 19 / 16.5；左侧留出 24px 专属折叠箭头槽位，与 BlockNote 左侧抓手完全错开。
    BlockNote 把标题内容渲染成 <hN class="bn-inline-content">，1 级（默认值）不带 data-level，
    所以 1 级要同时匹配 :not([data-level]) 与 [data-level='1']。字号设在块容器上，
@@ -198,6 +208,13 @@
   pointer-events: none;
 }
 
+:root[data-lang='en']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='quote']
+  blockquote.bn-inline-content:has(> .ProseMirror-trailingBreak:only-child)::before {
+  content: 'Enter quote…';
+}
+
 /* 引用/代码块用自己的占位文案，替掉 BlockNote 通用的「输入 '/' 以使用命令」 */
 .bn-container.crystal-editor
   .bn-block-content[data-content-type='quote']:has(.ProseMirror-trailingBreak:only-child)::after,
@@ -214,6 +231,14 @@
   color: var(--color-surface);
   opacity: 0.3;
   pointer-events: none;
+}
+
+:root[data-lang='en']
+  .bn-container.crystal-editor
+  .bn-block-content[data-content-type='codeBlock']
+  pre
+  code:has(> .ProseMirror-trailingBreak:only-child)::before {
+  content: 'Enter code…';
 }
 
 /* 分割线：淡到只是一条呼吸 */

@@ -108,3 +108,7 @@ export * from './apply';
 export * from './history';
 export * from './prompts';
 export * from './inline';
+export * from './embeddings';
+export * from './autofill';
+export * from './gardener';
+export * from './flashcardGen';

@@ -81,3 +81,37 @@ export const AI_THREADS_SYNC_EVENT = 'lumir:ai-threads-sync';
 export interface AiThreadsSyncDetail {
   activeThreadId?: string;
 }
+
+/**
+ * 打开可复用文档模板库弹窗事件（新建笔记 / 插入当前文档 / 存为模板）。
+ */
+export const OPEN_NOTE_TEMPLATES_EVENT = 'lumir:open-note-templates';
+
+export interface OpenNoteTemplatesDetail {
+  mode?: 'create' | 'insert';
+  targetCardId?: string;
+  libraryId?: string;
+  folderId?: string | null;
+  saveFromCardId?: string;
+}
+
+/**
+ * 打开 AI 知识园丁（知识体检与自组织提案）弹窗事件。
+ */
+export const OPEN_AI_GARDENER_EVENT = 'lumir:open-ai-gardener';
+
+export interface OpenAiGardenerDetail {
+  libraryId?: string | null;
+  initialTab?: 'orphans' | 'duplicates' | 'inbox' | 'clusters';
+}
+
+/**
+ * 打开网页剪藏弹窗事件（桌面端走 SSRF 安全抓取，浏览器端支持粘贴 HTML/正文）。
+ */
+export const OPEN_WEB_CLIPPER_EVENT = 'lumir:open-web-clipper';
+
+export interface OpenWebClipperDetail {
+  libraryId?: string;
+  folderId?: string | null;
+  initialUrl?: string;
+}

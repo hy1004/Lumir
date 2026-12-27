@@ -1479,6 +1479,24 @@ function LayoutGlyph({ mode }: { mode: MindmapLayoutMode }) {
       </svg>
     );
   }
+  if (mode === 'fishbone') {
+    return (
+      <svg width="34" height="22" viewBox="0 0 34 22" fill="none" aria-hidden="true">
+        <rect x="25" y="8" width="7.5" height="6" rx="2" fill="currentColor" opacity="0.85" />
+        <path d="M3 11H25M12 11L7 4M20 11L15 4M12 11L7 18M20 11L15 18" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (mode === 'brace') {
+    return (
+      <svg width="34" height="22" viewBox="0 0 34 22" fill="none" aria-hidden="true">
+        <rect x="2" y="8" width="8" height="6" rx="1.8" fill="currentColor" opacity="0.85" />
+        <path d="M10 11Q14 11 14 7V5Q14 3 18 3M10 11Q14 11 14 15V17Q14 19 18 19" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        <rect x="19" y="1.5" width="12" height="3.5" rx="1" fill="currentColor" opacity="0.45" />
+        <rect x="19" y="17" width="12" height="3.5" rx="1" fill="currentColor" opacity="0.45" />
+      </svg>
+    );
+  }
   return (
     <svg width="34" height="22" viewBox="0 0 34 22" fill="none" aria-hidden="true">
       <rect x="12" y="1.5" width="10" height="6" rx="2" fill="currentColor" opacity="0.85" />

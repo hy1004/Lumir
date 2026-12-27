@@ -7,15 +7,16 @@
  *   查看 AI 血统与源卡片、挂载视图与归属库管理。
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/app/store';
 import { Icon, type IconName } from '@/components/Icon';
 import { InteractiveWidget } from '@/components/cards/widgets';
-import { Button, Chip, IconButton, cn } from '@/components/ui';
+import { Chip, cn } from '@/components/ui';
 import { isModuleEnabled } from '@/domain/modules';
 import { selectCardLocations, selectLibrary } from '@/domain/selectors';
 import { cardLabel, isAiCard, type InteractiveCard, type ViewType } from '@/domain/types';
 import { newId } from '@/lib/id';
+import { useI18n } from '@/i18n';
 
 export interface InteractiveCardSheetProps {
   card: InteractiveCard;
@@ -31,7 +32,33 @@ function viewIcon(type: ViewType): IconName {
 
 export function InteractiveCardSheet({ card, peek = false }: InteractiveCardSheetProps) {
   const { state, actions } = useApp();
+  const { t } = useI18n();
   const [titleDraft, setTitleDraft] = useState(card.payload.title || '活体交互卡');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(event.target as Node)) {
+        setMoreOpen(false);
+        setConfirmDelete(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMoreOpen(false);
+        setConfirmDelete(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen]);
   const isAI = isAiCard(card);
   const homeLibrary = selectLibrary(state.db, card.libraryId);
   const cardFolder = homeLibrary?.folders?.find((f) => f.id === card.folderId) ?? null;
@@ -78,14 +105,12 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal={peek ? undefined : true}
-      aria-label={`交互卡：${card.payload.title}`}
+    <section
+      aria-label={t(`交互卡：${card.payload.title}`, `Interactive Card: ${card.payload.title}`)}
       data-interactive-sheet="true"
       className={cn('absolute inset-0 flex flex-col bg-surface', peek ? 'z-10' : 'z-[70]')}
     >
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line-soft bg-surface px-4">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line-soft bg-surface px-4">
         <div className="flex min-w-0 items-center gap-2">
           {!peek ? (
             <>
@@ -95,7 +120,7 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
                 className="press inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink-600 hover:bg-black/[0.06] hover:text-ink-950"
               >
                 <Icon name="chevronLeft" className="h-3.5 w-3.5" />
-                <span>返回</span>
+                <span>{t('返回', 'Back')}</span>
               </button>
               <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
             </>
@@ -159,16 +184,65 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
             <Icon name="detach" className="h-3.5 w-3.5" />
             <span>悬浮窗</span>
           </button>
-          <IconButton
-            size="xs"
-            label="挂载到视图"
-            title="挂载到视图"
-            onClick={() => actions.openMountView(card.id)}
-          >
-            <Icon name="pinView" className="h-3.5 w-3.5" />
-          </IconButton>
+          <div ref={moreRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen((v) => !v);
+                setConfirmDelete(false);
+              }}
+              aria-label="交互卡更多操作"
+              aria-expanded={moreOpen}
+              className={cn(
+                'press grid h-7 w-7 place-items-center rounded-md transition-colors',
+                moreOpen
+                  ? 'bg-accent-50 text-accent-700'
+                  : 'text-ink-500 hover:bg-black/[0.06] hover:text-ink-950',
+              )}
+            >
+              <Icon name="more" className="h-4 w-4" />
+            </button>
+
+            {moreOpen ? (
+              <div
+                role="menu"
+                className="animate-pop-in absolute right-0 top-full z-50 mt-1.5 w-48 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-popover"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    actions.openMountView(card.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="pinView" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>挂载到空间视图…</span>
+                </button>
+                <div className="my-1 h-px bg-line-soft" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    if (!confirmDelete) {
+                      setConfirmDelete(true);
+                      return;
+                    }
+                    setMoreOpen(false);
+                    setConfirmDelete(false);
+                    actions.deleteCard(card.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-rose-600 hover:bg-rose-50"
+                >
+                  <Icon name="trash" className="h-3.5 w-3.5" />
+                  <span>{confirmDelete ? '再点一次移入回收站' : '移入回收站'}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
-      </header>
+      </div>
 
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto max-w-xl space-y-4">
@@ -180,7 +254,7 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
               className="press inline-flex items-center gap-1 rounded-full border border-line bg-paper px-2.5 py-1 font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
             >
               <span>{homeLibrary?.icon ?? '📥'}</span>
-              <span>{homeLibrary?.title ?? '未归类'}</span>
+              <span>{homeLibrary?.isSystem ? '收集箱' : (homeLibrary?.title ?? '收集箱')}</span>
             </button>
             <button
               type="button"
@@ -264,22 +338,8 @@ export function InteractiveCardSheet({ card, peek = false }: InteractiveCardShee
             </div>
           ) : null}
 
-          {/* 底部动作 */}
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-              onClick={() => {
-                actions.deleteCard(card.id);
-              }}
-            >
-              <Icon name="trash" className="h-3.5 w-3.5" />
-              删除卡片
-            </Button>
-          </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

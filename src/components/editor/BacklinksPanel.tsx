@@ -10,11 +10,13 @@
 import { useMemo, useState } from 'react';
 import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
+import { renderMathPlainText } from '@/components/MathFormula';
 import { ViewIcon } from '@/components/views/ViewIcon';
 import { LocalGraphMini } from '@/components/views/GraphView';
 import { cn } from '@/components/ui';
 import { selectCardBacklinks, selectUnlinkedMentions } from '@/domain/selectors';
 import { VIEW_TYPE_LABELS, cardLabel } from '@/domain/types';
+import { useI18n } from '@/i18n';
 
 export interface BacklinksPanelProps {
   cardId: string;
@@ -24,6 +26,7 @@ export interface BacklinksPanelProps {
 
 export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPanelProps) {
   const { state, actions } = useApp();
+  const { t } = useI18n();
   const backlinks = useMemo(() => selectCardBacklinks(state.db, cardId), [state.db, cardId]);
   const unlinked = useMemo(() => selectUnlinkedMentions(state.db, cardId, 8), [state.db, cardId]);
   const [expanded, setExpanded] = useState(true);
@@ -33,7 +36,7 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPa
   return (
     <section
       id="lumir-card-backlinks"
-      aria-label="反向链接与出现位置"
+      aria-label={t('反向链接与出现位置', 'Backlinks and appearances')}
       className="mt-10 border-t border-line-soft pt-5 pb-10"
     >
       <div className="flex items-center justify-between gap-2">
@@ -48,15 +51,17 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPa
               className="h-3.5 w-3.5 shrink-0 text-ink-400"
             />
             <Icon name="link" className="h-3.5 w-3.5 shrink-0 text-accent-600" />
-            <span className="truncate text-[12.5px] font-semibold text-ink-800">出现在这里（反向链接）</span>
-            <span className="rounded-full bg-paper-deep px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-500">
+            <span className="truncate text-[12.5px] font-semibold text-ink-800">
+              {t('反向链接', 'Backlinks')}
+            </span>
+            <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-500">
               {backlinks.totalCount}
             </span>
           </div>
-          <span className="hidden shrink-0 text-[11px] text-ink-400 sm:inline">
+          <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-400">
             {backlinks.totalCount === 0
-              ? '在正文输入 [[ 可快速引用任意卡片'
-              : `${backlinks.mentions.length} 条卡片引用 · ${backlinks.locations.length} 个视图`}
+              ? t('输入 [[ 引用', 'Type [[ to link')
+              : t(`${backlinks.mentions.length} 引用 · ${backlinks.locations.length} 视图`, `${backlinks.mentions.length} refs · ${backlinks.locations.length} views`)}
           </span>
         </button>
         {onHide ? (
@@ -95,7 +100,7 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPa
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-[12.5px] font-medium text-ink-900">
-                        {cardLabel(mention.sourceCard)}
+                        {renderMathPlainText(cardLabel(mention.sourceCard), `bl_t_${mention.sourceCard.id}`)}
                       </span>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <span
@@ -113,7 +118,7 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPa
                     </div>
                     {mention.context ? (
                       <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-ink-500">
-                        {mention.context}
+                        {renderMathPlainText(mention.context, `bl_ctx_${mention.sourceCard.id}`)}
                       </p>
                     ) : null}
                   </button>
@@ -196,50 +201,78 @@ export function BacklinksPanel({ cardId, onBeforeNavigate, onHide }: BacklinksPa
         </div>
       ) : null}
 
-      {/* 4. 潜在未链接提及（Unlinked Mentions，类似 Obsidian） */}
+      {/* 4. 潜在未链接提及（Unlinked Mentions，Obsidian 级一键转为双链） */}
       {unlinked.length > 0 ? (
         <div className="mt-4 border-t border-line-soft/70 pt-3">
-          <button
-            type="button"
-            onClick={() => setUnlinkedOpen((v) => !v)}
-            className="press flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left hover:bg-black/[0.03]"
-          >
-            <div className="flex items-center gap-2">
-              <Icon
-                name={unlinkedOpen ? 'chevronDown' : 'chevronRight'}
-                className="h-3.5 w-3.5 text-ink-400"
-              />
-              <span className="text-[12px] font-medium text-ink-600">未链接提及</span>
-              <span className="rounded-full bg-paper-deep px-1.5 py-0.5 font-mono text-[10px] text-ink-500">
-                {unlinked.length}
-              </span>
-            </div>
-            <span className="text-[11px] text-ink-400">正文提及本卡标题但尚未双链</span>
-          </button>
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setUnlinkedOpen((v) => !v)}
+              className="press flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-1 py-1 text-left hover:bg-black/[0.03]"
+            >
+              <div className="flex items-center gap-2">
+                <Icon
+                  name={unlinkedOpen ? 'chevronDown' : 'chevronRight'}
+                  className="h-3.5 w-3.5 text-ink-400"
+                />
+                <span className="text-[12px] font-medium text-ink-600">未链接提及</span>
+                <span className="rounded-full bg-paper-deep px-1.5 py-0.5 font-mono text-[10px] text-ink-500">
+                  {unlinked.length}
+                </span>
+              </div>
+              <span className="hidden text-[11px] text-ink-400 sm:inline">正文提及标题或别名但尚未双链</span>
+            </button>
+            {unlinkedOpen && unlinked.length > 1 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  for (const item of unlinked) {
+                    actions.linkUnlinkedMention(item.sourceCard.id, cardId, item.matchedTerm);
+                  }
+                }}
+                className="press shrink-0 rounded-md border border-accent-200 bg-accent-50 px-2 py-0.5 text-[11px] font-medium text-accent-700 hover:bg-accent-100"
+              >
+                全部链接
+              </button>
+            ) : null}
+          </div>
           {unlinkedOpen ? (
             <div className="mt-2 space-y-1.5">
               {unlinked.map((item) => (
-                <button
+                <div
                   key={item.sourceCard.id}
-                  type="button"
-                  onClick={(e) => {
-                    onBeforeNavigate?.();
-                    actions.openEditor(item.sourceCard.id, e.altKey ? 'peek' : undefined, {
-                      preserveMode: !e.altKey,
-                    });
-                  }}
-                  className="press block w-full rounded-xl border border-dashed border-line bg-paper/45 px-3 py-2 text-left transition-colors hover:border-accent-200 hover:bg-accent-50/35"
+                  className="rounded-xl border border-dashed border-line bg-paper/45 px-3 py-2 transition-colors hover:border-accent-200 hover:bg-accent-50/35"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[12px] font-medium text-ink-800">
-                      {cardLabel(item.sourceCard)}
-                    </span>
-                    <span className="shrink-0 text-[10.5px] text-ink-400">{item.sourceLibraryTitle}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        onBeforeNavigate?.();
+                        actions.openEditor(item.sourceCard.id, e.altKey ? 'peek' : undefined, {
+                          preserveMode: !e.altKey,
+                        });
+                      }}
+                      className="min-w-0 flex-1 truncate text-left text-[12px] font-medium text-ink-800 hover:text-accent-700"
+                    >
+                      {renderMathPlainText(cardLabel(item.sourceCard), `ul_t_${item.sourceCard.id}`)}
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="text-[10.5px] text-ink-400">{item.sourceLibraryTitle}</span>
+                      <button
+                        type="button"
+                        onClick={() => actions.linkUnlinkedMention(item.sourceCard.id, cardId, item.matchedTerm)}
+                        title={`将「${item.matchedTerm}」一键转为 [[双链]]`}
+                        className="press inline-flex items-center gap-1 rounded-md border border-accent-300/70 bg-accent-50 px-2 py-0.5 text-[11px] font-medium text-accent-700 hover:bg-accent-600 hover:text-white"
+                      >
+                        <Icon name="link" className="h-3 w-3" />
+                        <span>链接</span>
+                      </button>
+                    </div>
                   </div>
                   <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-ink-500">
-                    {item.context}
+                    {renderMathPlainText(item.context, `ul_ctx_${item.sourceCard.id}`)}
                   </p>
-                </button>
+                </div>
               ))}
             </div>
           ) : null}

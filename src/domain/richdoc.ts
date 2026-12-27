@@ -611,8 +611,8 @@ function blocksHaveContent(blocks: readonly RichBlock[]): boolean {
       const latex = isRecord(block.props) ? asString(block.props.latex) : '';
       if (latex.trim()) return true;
     }
-    if (block.type === 'ink') {
-      // 手写块本身就是有效内容载体（新建空画板卡片后立即可写）
+    if (block.type === 'ink' || block.type === 'toc') {
+      // 手写块 / 目录块本身就是有效内容载体
       return true;
     }
     if (blockPlainText(block).trim()) return true;
@@ -1179,7 +1179,46 @@ export function blocksFromMarkdown(markdown: string, options: MarkdownParseOptio
     // 引用
     const quote = line.match(/^\s{0,3}>\s?(.*)$/);
     if (quote) {
-      appendStandalone({ type: 'quote', content: parseInlineMarkdown(quote[1]) });
+      const gfmCallout = quote[1].match(/^\[!(NOTE|INFO|TIP|SUCCESS|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+      if (gfmCallout) {
+        const kind = gfmCallout[1].toUpperCase();
+        const tone =
+          kind === 'TIP' || kind === 'SUCCESS'
+            ? 'jade'
+            : kind === 'WARNING'
+              ? 'amber'
+              : kind === 'CAUTION'
+                ? 'rose'
+                : 'accent';
+        const icon =
+          kind === 'TIP'
+            ? 'tip'
+            : kind === 'SUCCESS'
+              ? 'check'
+              : kind === 'WARNING'
+                ? 'warning'
+                : kind === 'CAUTION'
+                  ? 'danger'
+                  : kind === 'IMPORTANT'
+                    ? 'important'
+                    : 'info';
+        let bodyText = gfmCallout[2] ?? '';
+        // 支持标准 GFM/Obsidian 两行写法：`> [!NOTE]\n> 正文`
+        if (!bodyText && index + 1 < lines.length) {
+          const nextQuote = lines[index + 1].match(/^\s{0,3}>\s?(.*)$/);
+          if (nextQuote && !/^\[!/.test(nextQuote[1])) {
+            bodyText = nextQuote[1];
+            index += 1;
+          }
+        }
+        appendStandalone({
+          type: 'callout',
+          props: { tone, icon },
+          content: parseInlineMarkdown(bodyText),
+        });
+      } else {
+        appendStandalone({ type: 'quote', content: parseInlineMarkdown(quote[1]) });
+      }
       continue;
     }
 
@@ -1381,8 +1420,25 @@ function blockToMarkdown(block: RichBlock, indent: string): string {
     }
     case 'quote':
       return `${indent}> ${content}`.trimEnd();
-    case 'callout':
-      return `${indent}> ${content}`.trimEnd();
+    case 'callout': {
+      const icon = typeof blockProp(block, 'icon') === 'string' ? (blockProp(block, 'icon') as string) : '';
+      if (!icon) return `${indent}> ${content}`.trimEnd();
+      const gfmKind =
+        icon === 'tip'
+          ? 'TIP'
+          : icon === 'check'
+            ? 'SUCCESS'
+            : icon === 'warning'
+              ? 'WARNING'
+              : icon === 'danger'
+                ? 'CAUTION'
+                : icon === 'important'
+                  ? 'IMPORTANT'
+                  : 'NOTE';
+      return `${indent}> [!${gfmKind}]\n${indent}> ${content}`.trimEnd();
+    }
+    case 'toc':
+      return `${indent}[TOC]`;
     case 'status':
       return `${indent}● ${content}`.trimEnd();
     case 'codeBlock': {
@@ -1541,22 +1597,43 @@ export interface DocStats {
 
 const docStatsCache = new WeakMap<RichDoc, DocStats>();
 
+export interface WordCountStats {
+  /** 非空白字符数 */
+  chars: number;
+  /** 中日韩字符数 */
+  cjkChars: number;
+  /** 综合词字数（CJK 按字 + 拉丁按词） */
+  words: number;
+  /** 预计阅读分钟数（中文约 350 字/分、英文约 220 词/分，非空至少 1 分钟） */
+  readingMinutes: number;
+}
+
+/** 统计纯文本的字符数、词数与预计阅读时间（中英混排友好）。 */
+export function countWordsAndChars(text: string): WordCountStats {
+  const plain = text.trim();
+  if (!plain) return { chars: 0, cjkChars: 0, words: 0, readingMinutes: 0 };
+  const chars = [...plain.replace(/\s/g, '')].length;
+  const latinWords = plain.match(/[A-Za-z0-9][A-Za-z0-9_'’-]*/g)?.length ?? 0;
+  const cjkChars = plain.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g)?.length ?? 0;
+  const words = latinWords + cjkChars;
+  const readingMinutes = words === 0 ? 0 : Math.max(1, Math.ceil(cjkChars / 350 + latinWords / 220));
+  return { chars, cjkChars, words, readingMinutes };
+}
+
 export function docStats(doc: RichDoc | undefined): DocStats {
   if (doc) {
     const cached = docStatsCache.get(doc);
     if (cached) return cached;
   }
   const plain = plainTextFromDoc(doc).trim();
-  const chars = [...plain.replace(/\s/g, '')].length;
-  const latinWords = plain.match(/[A-Za-z0-9][A-Za-z0-9_'’-]*/g)?.length ?? 0;
-  const cjkChars = plain.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g)?.length ?? 0;
+  const wc = countWordsAndChars(plain);
   const outline: DocOutlineItem[] = [];
 
   const walk = (blocks: readonly RichBlock[]) => {
     for (const block of blocks) {
       if (block.type === 'heading') {
         const level = Math.min(6, Math.max(1, Number(blockProp(block, 'level')) || 1));
-        const text = blockPlainText(block).trim();
+        const text = blockTextWithMath(block).trim();
         if (text) {
           outline.push({
             ...(block.id ? { id: block.id } : {}),
@@ -1571,13 +1648,11 @@ export function docStats(doc: RichDoc | undefined): DocStats {
   };
   if (doc) walk(doc.blocks);
 
-  const words = latinWords + cjkChars;
-  const rawMinutes = cjkChars / 400 + latinWords / 220;
   const stats: DocStats = {
-    chars,
-    words,
+    chars: wc.chars,
+    words: wc.words,
     blocks: doc ? countBlocks(doc.blocks) : 0,
-    readingMinutes: words === 0 ? 0 : Math.max(1, Math.ceil(rawMinutes)),
+    readingMinutes: wc.readingMinutes,
     outline,
   };
   if (doc) docStatsCache.set(doc, stats);
@@ -1610,19 +1685,19 @@ export function richTextFromBlocks(blocks: readonly RichBlock[], md?: string): R
 }
 
 // ---------------------------------------------------------------------------
-// 无损行内 #标签 与追加块操作（直接改写 RichDoc 块，保留原有加粗 / 链接 / 图片 / 表格）
+// 无损行内 #标签（支持多级嵌套 #父/子）与追加块操作（直接改写 RichDoc 块，保留原有加粗 / 链接 / 图片 / 表格）
 // ---------------------------------------------------------------------------
 
-const VALID_TAG_TOKEN = /^[\p{L}\p{N}_-]{1,24}$/u;
-const TAG_ONLY_LINE = /^(?:#[\p{L}\p{N}_-]{1,24}\s*)+$/u;
-const INLINE_TAG_SCAN = /(^|[^\w#&/])#([\p{L}\p{N}_-]{1,24})/gu;
+const VALID_TAG_TOKEN = /^[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+){0,3}$/u;
+const TAG_ONLY_LINE = /^(?:#[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+){0,3}\s*)+$/u;
+const INLINE_TAG_SCAN = /(^|[^\w#&/])#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+){0,3})/gu;
 const IGNORED_TAG_NAMES = new Set(['39', '34', 'x27', 'x22', 'top', 'bottom']);
 
-/** 规整单个标签名（去前导 `#`、去空白、过滤纯数字/保留实体与非法字符；非法返回空串）。 */
+/** 规整单个标签名（支持 `#父/子` 多级嵌套，去前导 `#`、去空白、过滤纯数字/保留实体与非法字符；非法返回空串）。 */
 export function normalizeTagName(raw: string): string {
-  const cleaned = raw.trim().replace(/^#+/, '').replace(/\s+/g, '');
+  const cleaned = raw.trim().replace(/^#+/, '').replace(/\s+/g, '').replace(/^\/+|\/+$/g, '');
   if (!cleaned || /^\d+$/.test(cleaned) || IGNORED_TAG_NAMES.has(cleaned)) return '';
-  const sliced = cleaned.slice(0, 24);
+  const sliced = cleaned.slice(0, 48);
   return VALID_TAG_TOKEN.test(sliced) ? sliced : '';
 }
 
@@ -1631,7 +1706,103 @@ function escapeRegExp(value: string): string {
 }
 
 function makeExactTagRegex(tag: string): RegExp {
-  return new RegExp(`(^|[^\\w#&/])#${escapeRegExp(tag)}(?![\\p{L}\\p{N}_-])`, 'gu');
+  return new RegExp(`(^|[^\\w#&/])#${escapeRegExp(tag)}(?![\\p{L}\\p{N}_/-])`, 'gu');
+}
+
+/**
+ * Obsidian 级一键「未链接提及 → 双向链接」：
+ * 无损替换文档中第一处未链接的纯文本 `matchedTerm` 为 `cardLink` 行内节点（跳过代码块、公式、链接与内嵌块）。
+ */
+export function linkUnlinkedMentionInDoc(
+  doc: RichDoc,
+  matchedTerm: string,
+  targetCardId: string,
+  targetLabel: string,
+): { doc: RichDoc; changed: boolean } {
+  const needle = matchedTerm.trim();
+  if (!needle || !targetCardId) return { doc, changed: false };
+  const needleLower = needle.toLowerCase();
+  const isAsciiTerm = /^[a-z0-9 _-]+$/i.test(needle);
+  let replaced = false;
+
+  const findIndex = (text: string): number => {
+    const lower = text.toLowerCase();
+    let from = 0;
+    while (from <= lower.length - needleLower.length) {
+      const idx = lower.indexOf(needleLower, from);
+      if (idx < 0) return -1;
+      if (!isAsciiTerm) return idx;
+      const before = idx > 0 ? lower[idx - 1] : '';
+      const after = idx + needleLower.length < lower.length ? lower[idx + needleLower.length] : '';
+      if (!/[a-z0-9_]/i.test(before) && !/[a-z0-9_]/i.test(after)) return idx;
+      from = idx + 1;
+    }
+    return -1;
+  };
+
+  const rewriteInlines = (inlines: readonly RichInline[]): RichInline[] => {
+    const out: RichInline[] = [];
+    for (const item of inlines) {
+      if (replaced || item.type === 'inlineMath' || item.type === 'cardLink' || item.type === 'link') {
+        out.push(item);
+        continue;
+      }
+      if (item.styles?.code) {
+        out.push(item);
+        continue;
+      }
+      if (typeof item.text === 'string') {
+        const idx = findIndex(item.text);
+        if (idx >= 0) {
+          const before = item.text.slice(0, idx);
+          const actual = item.text.slice(idx, idx + needle.length);
+          const after = item.text.slice(idx + needle.length);
+          if (before) out.push({ ...item, text: before });
+          const useAlias = actual.toLowerCase() !== targetLabel.trim().toLowerCase();
+          out.push({
+            type: 'cardLink',
+            props: {
+              cardId: targetCardId,
+              label: useAlias ? actual : targetLabel,
+              ...(useAlias ? { alias: actual } : {}),
+            },
+          });
+          if (after) out.push({ ...item, text: after });
+          replaced = true;
+          continue;
+        }
+      }
+      out.push(item);
+    }
+    return out;
+  };
+
+  const walk = (blocks: readonly RichBlock[]): RichBlock[] =>
+    blocks.map((block) => {
+      if (replaced) return block;
+      if (block.type === 'codeBlock' || block.type === 'math' || block.type === 'cardEmbed' || block.type === 'ink') {
+        return block;
+      }
+      let nextBlock = block;
+      if (Array.isArray(block.content)) {
+        const nextContent = rewriteInlines(block.content);
+        if (replaced) nextBlock = { ...nextBlock, content: nextContent };
+      } else if (typeof block.content === 'string') {
+        const idx = findIndex(block.content);
+        if (idx >= 0) {
+          const nextContent = rewriteInlines([{ type: 'text', text: block.content }]);
+          if (replaced) nextBlock = { ...nextBlock, content: nextContent };
+        }
+      }
+      if (!replaced && nextBlock.children && nextBlock.children.length > 0) {
+        const nextChildren = walk(nextBlock.children);
+        if (replaced) nextBlock = { ...nextBlock, children: nextChildren };
+      }
+      return nextBlock;
+    });
+
+  const nextBlocks = walk(doc.blocks);
+  return replaced ? { doc: { ...doc, blocks: nextBlocks }, changed: true } : { doc, changed: false };
 }
 
 function collectEditableTextForTags(blocks: readonly RichBlock[]): string {
@@ -2029,7 +2200,7 @@ export function upgradeRawMathInBlocks(blocks: readonly RichBlock[]): RichBlock[
       }
     }
 
-    // 3) 块内行内公式升级
+    // 3) 块内行内公式升级（含表格单元格）
     let nextBlock = block;
     if (typeof block.content === 'string') {
       const segs = splitMathSegments(block.content, { skipInlineCode: false });
@@ -2048,6 +2219,43 @@ export function upgradeRawMathInBlocks(blocks: readonly RichBlock[]): RichBlock[
       const upgraded = upgradeRawMathInInlines(block.content);
       if (upgraded.changed) {
         nextBlock = { ...nextBlock, content: upgraded.inlines };
+      }
+    } else if (
+      block.type === 'table' &&
+      block.content &&
+      typeof block.content === 'object' &&
+      'rows' in block.content &&
+      Array.isArray(block.content.rows)
+    ) {
+      let tableChanged = false;
+      const nextRows = block.content.rows.map((row) => {
+        let rowChanged = false;
+        const nextCells = row.cells.map((cell) => {
+          if (Array.isArray(cell)) {
+            const up = upgradeRawMathInInlines(cell);
+            if (up.changed) {
+              rowChanged = true;
+              return up.inlines;
+            }
+            return cell;
+          }
+          if (cell && Array.isArray(cell.content)) {
+            const up = upgradeRawMathInInlines(cell.content);
+            if (up.changed) {
+              rowChanged = true;
+              return { ...cell, content: up.inlines };
+            }
+          }
+          return cell;
+        });
+        if (rowChanged) tableChanged = true;
+        return rowChanged ? { ...row, cells: nextCells } : row;
+      });
+      if (tableChanged) {
+        nextBlock = {
+          ...nextBlock,
+          content: { ...block.content, rows: nextRows },
+        };
       }
     }
 

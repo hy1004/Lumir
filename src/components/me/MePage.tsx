@@ -15,10 +15,12 @@ import { EmptyState, cn } from '@/components/ui';
 import { selectDayActivity, selectHeatmap } from '@/domain/selectors';
 import { UNCATEGORIZED_LIB_ID } from '@/domain/types';
 import { formatMonthDay, formatReadableDate, todayKey } from '@/lib/date';
+import { useI18n } from '@/i18n';
 import { dayMarkdown, exportMarkdownFile, fileNameFor } from '@/lib/share';
 
 export function MePage() {
   const { state, actions, view } = useApp();
+  const { lang, t } = useI18n();
   const today = todayKey();
   const selectedDate = state.db.prefs.selectedDateFilter ?? null;
   const activeDate = selectedDate ?? today;
@@ -27,13 +29,13 @@ export function MePage() {
   const dayEntries = useMemo(() => selectDayActivity(state.db, activeDate), [state.db, activeDate]);
   const [exporting, setExporting] = useState(false);
 
-  const dayLabel = selectedDate ? formatMonthDay(selectedDate) : '今天';
-  const readableDate = formatReadableDate(activeDate, today);
+  const dayLabel = selectedDate ? formatMonthDay(selectedDate, lang) : t('今天', 'Today');
+  const readableDate = formatReadableDate(activeDate, today, lang);
 
   const handleExport = async () => {
     if (exporting) return;
     if (dayEntries.length === 0) {
-      actions.issueToast('这一天还没有记录');
+      actions.issueToast(t('这一天还没有记录', 'No notes for this day yet'));
       return;
     }
     setExporting(true);
@@ -44,10 +46,12 @@ export function MePage() {
         `Lumir · ${activeDate}`,
       );
       if (outcome.outcome === 'failed') {
-        actions.reportError(`导出失败：${outcome.error ?? '当前环境不允许'}`);
+        actions.reportError(`${t('导出失败：', 'Export failed: ')}${outcome.error ?? t('当前环境不允许', 'Not permitted in this environment')}`);
       } else {
         actions.issueToast(
-          outcome.via === 'download' ? `已导出 ${activeDate} 的 Markdown` : '已导出 Markdown',
+          outcome.via === 'download'
+            ? t(`已导出 ${activeDate} 的 Markdown`, `Exported Markdown for ${activeDate}`)
+            : t('已导出 Markdown', 'Exported Markdown'),
         );
       }
     } finally {
@@ -57,7 +61,7 @@ export function MePage() {
 
   return (
     <section
-      aria-label="每日复盘"
+      aria-label={t('每日复盘', 'Daily Review')}
       data-me-page="true"
       className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
     >
@@ -65,9 +69,9 @@ export function MePage() {
         <div className="mx-auto max-w-[820px] space-y-5 animate-view-in">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <h1 className="text-[19px] font-semibold tracking-[-0.018em] text-ink-950">每日复盘</h1>
+              <h1 className="text-[19px] font-semibold tracking-[-0.018em] text-ink-950">{t('每日复盘', 'Daily Review')}</h1>
               <p className="mt-0.5 text-[12px] text-ink-400">
-                {readableDate} · {dayEntries.length} 条记录
+                {readableDate} · {t(`${dayEntries.length} 条记录`, `${dayEntries.length} notes`)}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -77,7 +81,7 @@ export function MePage() {
                   onClick={() => actions.setSelectedDateFilter(null)}
                   className="press inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-600 hover:border-line-strong hover:text-ink-900"
                 >
-                  回到今天
+                  {t('回到今天', 'Back to Today')}
                 </button>
               ) : null}
               <button
@@ -86,25 +90,31 @@ export function MePage() {
                   actions.openAiSheet({
                     scope: 'all',
                     initialPrompt: selectedDate
-                      ? `帮我复盘 ${selectedDate} 这天记录的卡片，提炼核心主题、收获与待办`
-                      : '帮我复盘今天记录的卡片，提炼核心主题、收获与下一步待办',
+                      ? t(
+                          `帮我复盘 ${selectedDate} 这天记录的卡片，提炼核心主题、收获与待办`,
+                          `Review the notes recorded on ${selectedDate} and summarize key themes, takeaways, and action items.`,
+                        )
+                      : t(
+                          '帮我复盘今天记录的卡片，提炼核心主题、收获与下一步待办',
+                          'Review today’s notes and summarize key themes, takeaways, and next action items.',
+                        ),
                     autoSend: true,
                   })
                 }
                 className="press inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-accent-700"
               >
                 <Icon name="sparkles" className="h-3.5 w-3.5 text-ink-400" />
-                <span>AI 复盘</span>
+                <span>{t('AI 复盘', 'AI Review')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleExport()}
                 disabled={exporting || dayEntries.length === 0}
-                title={exporting ? '导出中…' : `导出 ${dayLabel} (.md)`}
+                title={exporting ? t('导出中…', 'Exporting…') : t(`导出 ${dayLabel} (.md)`, `Export ${dayLabel} (.md)`)}
                 className="press inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-700 shadow-hairline transition-colors hover:border-line-strong hover:text-ink-950 disabled:opacity-40"
               >
                 <Icon name="download" className="h-3.5 w-3.5 shrink-0" />
-                <span>{exporting ? '导出中…' : `导出 ${dayLabel} .md`}</span>
+                <span>{exporting ? t('导出中…', 'Exporting…') : t(`导出 ${dayLabel} .md`, `Export ${dayLabel} .md`)}</span>
               </button>
             </div>
           </div>
@@ -112,32 +122,32 @@ export function MePage() {
           <div className="grid grid-cols-1 gap-3 @[620px]:grid-cols-[minmax(0,1fr)_auto]">
             <div className="grid grid-cols-4 gap-2 @[620px]:grid-cols-2 @[620px]:gap-2.5">
               <div className="rounded-xl border border-line-soft bg-surface px-3 py-2.5 shadow-hairline @[620px]:px-4 @[620px]:py-3">
-                <p className="truncate text-[11px] font-medium text-ink-400">今日已记</p>
+                <p className="truncate text-[11px] font-medium text-ink-400">{t('今日已记', 'Today')}</p>
                 <p className="mt-1 flex items-baseline gap-1">
                   <span className="font-mono text-[20px] font-semibold leading-none tabular-nums text-jade-600 @[620px]:text-[24px]">
                     {heat.todayCount}
                   </span>
-                  <span className="text-[11px] text-ink-400">张</span>
+                  <span className="text-[11px] text-ink-400">{t('张', 'notes')}</span>
                 </p>
               </div>
 
               <div className="rounded-xl border border-line-soft bg-surface px-3 py-2.5 shadow-hairline @[620px]:px-4 @[620px]:py-3">
-                <p className="truncate text-[11px] font-medium text-ink-400">连续记录</p>
+                <p className="truncate text-[11px] font-medium text-ink-400">{t('连续记录', 'Streak')}</p>
                 <p className="mt-1 flex items-baseline gap-1">
                   <span className="font-mono text-[20px] font-semibold leading-none tabular-nums text-ink-950 @[620px]:text-[24px]">
                     {heat.streak}
                   </span>
-                  <span className="text-[11px] text-ink-400">天</span>
+                  <span className="text-[11px] text-ink-400">{t('天', 'days')}</span>
                 </p>
               </div>
 
               <div className="rounded-xl border border-line-soft bg-surface px-3 py-2.5 shadow-hairline @[620px]:px-4 @[620px]:py-3">
-                <p className="truncate text-[11px] font-medium text-ink-400">累计卡片</p>
+                <p className="truncate text-[11px] font-medium text-ink-400">{t('累计卡片', 'Total')}</p>
                 <p className="mt-1 flex items-baseline gap-1">
                   <span className="font-mono text-[20px] font-semibold leading-none tabular-nums text-ink-950 @[620px]:text-[24px]">
                     {heat.total}
                   </span>
-                  <span className="text-[11px] text-ink-400">张</span>
+                  <span className="text-[11px] text-ink-400">{t('张', 'notes')}</span>
                 </p>
               </div>
 
@@ -146,7 +156,7 @@ export function MePage() {
                 onClick={() => actions.openVaultCards(UNCATEGORIZED_LIB_ID)}
                 className="press rounded-xl border border-line-soft bg-surface px-3 py-2.5 text-left shadow-hairline transition-colors hover:border-amber-200 hover:bg-amber-50/40 @[620px]:px-4 @[620px]:py-3"
               >
-                <p className="truncate text-[11px] font-medium text-ink-400">待归库碎片</p>
+                <p className="truncate text-[11px] font-medium text-ink-400">{t('收集箱碎片', 'Inbox')}</p>
                 <p className="mt-1 flex items-baseline gap-1">
                   <span
                     className={cn(
@@ -156,18 +166,18 @@ export function MePage() {
                   >
                     {view.inboxCount}
                   </span>
-                  <span className="text-[11px] text-ink-400">张</span>
+                  <span className="text-[11px] text-ink-400">{t('张', 'notes')}</span>
                 </p>
               </button>
             </div>
 
             <section
-              aria-label="记录热度"
+              aria-label={t('记录热度', 'Activity Heatmap')}
               className="rounded-xl border border-line-soft bg-surface px-3.5 py-2.5 shadow-hairline @[620px]:px-4 @[620px]:py-3"
             >
               <div className="mb-1.5 flex items-center justify-between gap-3">
-                <h2 className="text-[12px] font-semibold text-ink-900">12 周记录热度</h2>
-                <span className="text-[11px] text-ink-400">点击任意日期回看</span>
+                <h2 className="text-[12px] font-semibold text-ink-900">{t('12 周记录热度', '12-Week Activity')}</h2>
+                <span className="text-[11px] text-ink-400">{t('点击任意日期回看', 'Click a day to filter')}</span>
               </div>
               <MemoHeatmap
                 selectedDate={selectedDate}
@@ -177,14 +187,14 @@ export function MePage() {
           </div>
 
           {/* 3. 所选日期的卡片流（就地复盘，点开直接在右侧伴随栏阅读编辑） */}
-          <section aria-label={`${dayLabel}的记录`}>
+          <section aria-label={t(`${dayLabel}的记录`, `Notes for ${dayLabel}`)}>
             <div className="mb-2.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="text-[13.5px] font-semibold text-ink-900">
-                  {readableDate} 的记录
+                  {t(`${readableDate} 的记录`, `Notes · ${readableDate}`)}
                 </h2>
                 <span className="font-mono text-[11px] tabular-nums text-ink-400">
-                  {dayEntries.length} 张
+                  {t(`${dayEntries.length} 张`, `${dayEntries.length}`)}
                 </span>
               </div>
               <button
@@ -192,7 +202,7 @@ export function MePage() {
                 onClick={() => actions.openDayInCards(activeDate)}
                 className="press inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium text-accent-600 hover:bg-accent-50"
               >
-                <span>在笔记流中聚焦查看</span>
+                <span>{t('在笔记流中聚焦查看', 'Open in Notes Stream')}</span>
                 <Icon name="arrowUpRight" className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -202,8 +212,11 @@ export function MePage() {
                 <EmptyState
                   className="py-10"
                   icon={<Icon name="calendar" className="h-5 w-5" />}
-                  title={`${dayLabel}还没有记录`}
-                  description="随时按快捷键写下新卡片，或在热力图中点选其他活跃日期回看。"
+                  title={t(`${dayLabel}还没有记录`, `No notes for ${dayLabel}`)}
+                  description={t(
+                    '随时按快捷键写下新卡片，或在热力图中点选其他活跃日期回看。',
+                    'Capture a new note anytime or click another active day on the heatmap.',
+                  )}
                 />
               </div>
             ) : (

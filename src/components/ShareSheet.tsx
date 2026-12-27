@@ -31,6 +31,7 @@ import {
   type WorkspaceView,
 } from '@/domain/types';
 import { importPdfFileToAsset } from '@/lib/pdf';
+import { importMarkdownVaultFiles } from '@/lib/markdownImport';
 import { toTimestamp } from '@/lib/date';
 import {
   allCardsMarkdown,
@@ -222,6 +223,7 @@ export function ShareSheet() {
   const [printPayload, setPrintPayload] = useState<PrintPayload | null>(null);
   const [printHost, setPrintHost] = useState<HTMLDivElement | null>(null);
   const mdInputRef = useRef<HTMLInputElement | null>(null);
+  const vaultFolderInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const targetPdfLibrary =
@@ -561,6 +563,44 @@ export function ShareSheet() {
       return;
     }
     actions.importMarkdown(text, file.name);
+  };
+
+  const handleVaultFolderFiles = async (fileList: FileList) => {
+    const mdFiles = Array.from(fileList).filter((f) => /\.md$/i.test(f.name));
+    if (mdFiles.length === 0) {
+      actions.reportError('所选文件夹中没有找到 .md 文件');
+      return;
+    }
+    setBusy('import-vault');
+    try {
+      const loaded = await Promise.all(
+        mdFiles.slice(0, 500).map(async (f) => ({
+          relativePath: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
+          content: await f.text(),
+        })),
+      );
+      const firstRoot = loaded[0]?.relativePath.split('/')[0];
+      const normalized =
+        firstRoot && loaded.every((x) => x.relativePath.startsWith(`${firstRoot}/`))
+          ? loaded.map((x) => ({ ...x, relativePath: x.relativePath.slice(firstRoot.length + 1) }))
+          : loaded;
+      const result = importMarkdownVaultFiles(db, normalized, {
+        newLibraryTitle: firstRoot || 'Obsidian 导入库',
+      });
+      if (result.importedCount > 0) {
+        actions.commitImportedDb(
+          result.db,
+          `已导入 ${result.importedCount} 篇笔记，自动解析 ${result.resolvedLinks} 条 [[双链]]`,
+        );
+        actions.closeShare();
+      } else {
+        actions.reportError('未能导入有效 Markdown 内容');
+      }
+    } catch {
+      actions.reportError('批量导入 Obsidian / Markdown 文件夹失败');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const handlePdfFile = (file: File) => {
@@ -910,10 +950,19 @@ export function ShareSheet() {
               <Group title="导入">
                 <ActionRow
                   icon="upload"
-                  title="导入 Markdown"
+                  title="导入单文件 Markdown"
                   description="按「# 标题」切卡，落到当前捕获目标库"
                   action="import-md"
                   onClick={() => mdInputRef.current?.click()}
+                  disabled={Boolean(busy)}
+                />
+                <ActionRow
+                  icon="folder"
+                  title="导入 Obsidian / Markdown 文件夹"
+                  description="保留多级子目录、YAML 属性/别名，并自动解析 [[双链]] 与 ![[内嵌]]"
+                  action="import-vault-folder"
+                  onClick={() => vaultFolderInputRef.current?.click()}
+                  busy={busy === 'import-vault'}
                   disabled={Boolean(busy)}
                 />
                 <ActionRow
@@ -1015,6 +1064,23 @@ export function ShareSheet() {
               const file = event.target.files?.[0];
               event.target.value = '';
               if (file) void handleMarkdownFile(file);
+            }}
+          />
+          <input
+            ref={vaultFolderInputRef}
+            type="file"
+            multiple
+            // @ts-expect-error webkitdirectory is supported by Chromium/Tauri WebView2
+            webkitdirectory=""
+            className="sr-only"
+            data-share-input="vault-folder"
+            aria-label="选择要导入的 Obsidian / Markdown 文件夹"
+            tabIndex={-1}
+            onChange={(event) => {
+              if (event.target.files && event.target.files.length > 0) {
+                void handleVaultFolderFiles(event.target.files);
+              }
+              event.target.value = '';
             }}
           />
           <input

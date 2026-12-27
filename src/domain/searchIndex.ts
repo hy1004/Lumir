@@ -21,8 +21,8 @@ import {
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
-// 轻量内联 hashtag 提取（避免与 selectors.ts 循环引用）
-const INDEX_HASHTAG_RE = /(^|[^\w#&/])#([\p{L}\p{N}_-]{1,24})/gu;
+// 轻量内联 hashtag 提取（支持多级嵌套 #父/子，避免与 selectors.ts 循环引用）
+const INDEX_HASHTAG_RE = /(^|[^\w#&/])#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+){0,3})/gu;
 const INDEX_HASHTAG_IGNORE = new Set(['39', '34', 'x27', 'x22', 'top', 'bottom']);
 
 function extractTagsFast(text: string): string[] {
@@ -30,11 +30,11 @@ function extractTagsFast(text: string): string[] {
   const seen = new Set<string>();
   const tags: string[] = [];
   for (const match of text.matchAll(INDEX_HASHTAG_RE)) {
-    const tag = match[2];
+    const tag = match[2]?.slice(0, 48);
     if (!tag || INDEX_HASHTAG_IGNORE.has(tag) || /^\d+$/.test(tag) || seen.has(tag)) continue;
     seen.add(tag);
     tags.push(tag);
-    if (tags.length >= 12) break;
+    if (tags.length >= 16) break;
   }
   return tags;
 }
@@ -234,6 +234,11 @@ export interface ParsedSearchQuery {
   excludes: string[];
   tags: string[];
   libraryFilter: string | null;
+  folderFilter: string | null;
+  titleFilter: string | null;
+  regexFilter: RegExp | null;
+  createdAfter: string | null;
+  updatedAfter: string | null;
   cardType: 'note' | 'interactive' | null;
   flags: {
     pinned?: boolean;
@@ -254,12 +259,29 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
   const excludes: string[] = [];
   const tags: string[] = [];
   let libraryFilter: string | null = null;
+  let folderFilter: string | null = null;
+  let titleFilter: string | null = null;
+  let regexFilter: RegExp | null = null;
+  let createdAfter: string | null = null;
+  let updatedAfter: string | null = null;
   let cardType: 'note' | 'interactive' | null = null;
   const flags: ParsedSearchQuery['flags'] = {};
   let hasOperators = false;
 
+  // 提取正则字面量 `/pattern/i`（仅匹配至少 2 字符且合法的正则）
+  let remainder = trimmed.replace(/(?:^|\s)\/([^/\n]{1,80})\/([gimsuy]*)(?=\s|$)/g, (_m, pattern: string, rf: string) => {
+    try {
+      const safeFlags = rf.replace(/[^imu]/g, '') || 'i';
+      regexFilter = new RegExp(pattern, safeFlags);
+      hasOperators = true;
+      return ' ';
+    } catch {
+      return _m;
+    }
+  });
+
   // 提取双引号短语
-  let remainder = trimmed.replace(/"([^"]+)"/g, (_m, phrase: string) => {
+  remainder = remainder.replace(/"([^"]+)"/g, (_m, phrase: string) => {
     const clean = phrase.trim().toLowerCase();
     if (clean) phrases.push(clean);
     return ' ';
@@ -278,6 +300,26 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
     }
     if (lower.startsWith('lib:') && part.length > 4) {
       libraryFilter = part.slice(4).toLowerCase();
+      hasOperators = true;
+      continue;
+    }
+    if ((lower.startsWith('folder:') && part.length > 7) || (lower.startsWith('path:') && part.length > 5)) {
+      folderFilter = (lower.startsWith('folder:') ? part.slice(7) : part.slice(5)).toLowerCase();
+      hasOperators = true;
+      continue;
+    }
+    if ((lower.startsWith('title:') && part.length > 6) || (lower.startsWith('file:') && part.length > 5)) {
+      titleFilter = (lower.startsWith('title:') ? part.slice(6) : part.slice(5)).toLowerCase();
+      hasOperators = true;
+      continue;
+    }
+    if (lower.startsWith('created:') && part.length >= 12) {
+      createdAfter = part.slice(8, 18);
+      hasOperators = true;
+      continue;
+    }
+    if (lower.startsWith('updated:') && part.length >= 12) {
+      updatedAfter = part.slice(8, 18);
       hasOperators = true;
       continue;
     }
@@ -364,6 +406,11 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
     excludes,
     tags,
     libraryFilter,
+    folderFilter,
+    titleFilter,
+    regexFilter,
+    createdAfter,
+    updatedAfter,
     cardType,
     flags,
     hasOperators,
@@ -456,12 +503,43 @@ export function searchIndexedCards(
     if (options.folderId && card.folderId !== options.folderId) return false;
     if (options.tag) {
       const target = options.tag.replace(/^#/, '').toLowerCase();
-      if (!rec.tagsLowerSet.has(target)) return false;
+      let hit = rec.tagsLowerSet.has(target);
+      if (!hit) {
+        const prefix = `${target}/`;
+        for (const t of rec.tagsLowerSet) {
+          if (t.startsWith(prefix)) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (!hit) return false;
     }
     if (parsed.cardType && card.cardType !== parsed.cardType) return false;
     if (parsed.libraryFilter) {
       const libTitle = (dbIdx.librariesById.get(card.libraryId)?.title ?? '未归类').toLowerCase();
       if (!libTitle.includes(parsed.libraryFilter)) return false;
+    }
+    if (parsed.folderFilter) {
+      const lib = dbIdx.librariesById.get(card.libraryId);
+      const folder = card.folderId ? (lib?.folders ?? []).find((f) => f.id === card.folderId) : undefined;
+      const pathStr = `${lib?.title ?? ''}/${folder?.title ?? ''}`.toLowerCase();
+      if (!pathStr.includes(parsed.folderFilter)) return false;
+    }
+    if (parsed.titleFilter) {
+      const aliasHit = (card.aliases ?? []).some((a) => a.toLowerCase().includes(parsed.titleFilter!));
+      if (!rec.titleLower.includes(parsed.titleFilter) && !aliasHit) return false;
+    }
+    if (parsed.regexFilter) {
+      if (!parsed.regexFilter.test(rec.title) && !parsed.regexFilter.test(rec.body)) return false;
+    }
+    if (parsed.createdAfter) {
+      const day = card.capturedDate.slice(0, 10);
+      if (day < parsed.createdAfter) return false;
+    }
+    if (parsed.updatedAfter) {
+      const upd = new Date(card.updatedAt).toISOString().slice(0, 10);
+      if (upd < parsed.updatedAfter) return false;
     }
     if (parsed.flags.pinned && !(typeof card.pinnedAt === 'number' && card.pinnedAt > 0)) return false;
     if (parsed.flags.ai && !isAiCard(card)) return false;

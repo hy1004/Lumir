@@ -121,8 +121,8 @@ export interface LayoutEdge {
   toX: number;
   toY: number;
   depth: number;
-  /** 连线方向：horizontal 水平 / vertical 垂直 / tree 树状缩进 / timeline 时间轴脊线。 */
-  orientation?: 'horizontal' | 'vertical' | 'tree' | 'timeline';
+  /** 连线方向：horizontal 水平 / vertical 垂直 / tree 树状缩进 / timeline 时间轴脊线 / fishbone 鱼骨图 / brace 括号图。 */
+  orientation?: 'horizontal' | 'vertical' | 'tree' | 'timeline' | 'fishbone' | 'brace';
   /** 所属一级主干序号（0-based），用于主干着色或微调线宽。 */
   branchIndex?: number;
   /** 所在象限（便于箭头/高亮定位）。 */
@@ -1122,7 +1122,7 @@ function finalizeXmindLayout(
   });
 
   const shiftedById = new Map(shiftedNodes.map((item) => [item.node.id, item]));
-  const updatedEdges: LayoutEdge[] = edges.map((edge) => {
+  const updatedEdges: LayoutEdge[] = edges.map((edge): LayoutEdge => {
     const sep = edge.id.indexOf('->');
     if (sep < 0) return edge;
     const parentId = edge.id.slice(0, sep);
@@ -1221,8 +1221,219 @@ function normalizeBounds(nodes: LayoutNode[], edges: LayoutEdge[]): LayoutResult
   };
 }
 
+/** 计算每个导图分支节点的子任务自动聚合完成进度（XMind Task Rollup Progress）。 */
+export function computeTaskRollup(
+  nodes: readonly ViewNodeItem[],
+): Map<string, { done: number; total: number }> {
+  const childrenIndex = buildChildrenIndex(nodes);
+  const result = new Map<string, { done: number; total: number }>();
+
+  const dfs = (node: ViewNodeItem, guard = new Set<string>()): { done: number; total: number } => {
+    const cached = result.get(node.id);
+    if (cached) return cached;
+    if (guard.has(node.id)) return { done: 0, total: 0 };
+    guard.add(node.id);
+    let done = node.task === 'done' ? 1 : 0;
+    let total = node.task === 'todo' || node.task === 'done' ? 1 : 0;
+    for (const child of childrenIndex.get(node.id) ?? []) {
+      const sub = dfs(child, guard);
+      done += sub.done;
+      total += sub.total;
+    }
+    const entry = { done, total };
+    result.set(node.id, entry);
+    return entry;
+  };
+
+  for (const node of nodes) dfs(node);
+  return result;
+}
+
+/** XMind 鱼骨图（Ishikawa / Fishbone）布局：鱼头在右，中央脊柱向左延展，主骨上下交替斜向排布，子骨水平挂接。 */
+function layoutFishboneXmind(nodes: readonly ViewNodeItem[], config: XmindLayoutConfig): LayoutResult {
+  const { cardCounts, density, defaultFontSize, freeBranchLayout, autoNumbering } = config;
+  const ds = density === 'compact' ? 0.78 : density === 'relaxed' ? 1.28 : 1;
+  const childrenIndex = buildChildrenIndex(nodes);
+  const root = (childrenIndex.get(null) ?? [])[0] ?? sortByOrder(nodes)[0];
+  if (!root) return EMPTY_LAYOUT;
+  const numberingMap = autoNumbering ? computeNumberingMap(childrenIndex, [root]) : null;
+
+  const measureNode = (node: ViewNodeItem, depth: number, leaf: number, numbering?: string) =>
+    measureXmindNode(node.title, depth, leaf, {
+      fontSize: node.fontSize ?? defaultFontSize,
+      hasMarker: Boolean(node.marker || (node.markers && node.markers.length > 0) || node.task),
+      bold: node.bold,
+      numbering,
+    });
+
+  const layoutNodes: LayoutNode[] = [];
+  const edges: LayoutEdge[] = [];
+  const visited = new Set<string>();
+
+  const rootLeaf = readCardCount(cardCounts, root.id);
+  const rootSize = measureNode(root, 0, rootLeaf);
+  const l1All = childrenIndex.get(root.id) ?? [];
+  const l1Visible = root.isCollapsed ? [] : l1All;
+
+  const ribStepX = Math.round(210 * ds);
+  const ribOffsetY = Math.round(136 * ds);
+  const subStepY = Math.round(42 * ds);
+  const subHGap = Math.round(32 * ds);
+
+  const spineLength = Math.max(260, (Math.ceil(l1Visible.length / 2) + 1) * ribStepX);
+  const rootX = spineLength + 60;
+  const spineY = 0;
+
+  visited.add(root.id);
+  layoutNodes.push({
+    node: root,
+    depth: 0,
+    x: rootX,
+    y: spineY - rootSize.height / 2,
+    width: rootSize.width,
+    height: rootSize.height,
+    hasChildren: l1All.length > 0,
+    leafCount: rootLeaf,
+    side: 'center',
+    hiddenDescendantCount: root.isCollapsed && l1All.length > 0 ? countDescendants(root.id, childrenIndex) : 0,
+    branchIndex: -1,
+  });
+
+  const placeSubBone = (
+    node: ViewNodeItem,
+    depth: number,
+    x: number,
+    y: number,
+    branchIndex: number,
+    isTop: boolean,
+  ): { x: number; y: number; width: number; height: number } => {
+    visited.add(node.id);
+    const leaf = readCardCount(cardCounts, node.id);
+    const num = numberingMap?.get(node.id);
+    const sz = measureNode(node, depth, leaf, num);
+    const allKids = childrenIndex.get(node.id) ?? [];
+    const visKids = node.isCollapsed ? [] : allKids;
+
+    layoutNodes.push({
+      node,
+      depth,
+      x,
+      y,
+      width: sz.width,
+      height: sz.height,
+      hasChildren: allKids.length > 0,
+      leafCount: leaf,
+      side: 'left',
+      hiddenDescendantCount: node.isCollapsed && allKids.length > 0 ? countDescendants(node.id, childrenIndex) : 0,
+      branchIndex,
+      ...(num ? { numbering: num } : {}),
+    });
+
+    visKids.forEach((child, idx) => {
+      if (visited.has(child.id)) return;
+      const childNum = numberingMap?.get(child.id);
+      const childSz = measureNode(child, depth + 1, readCardCount(cardCounts, child.id), childNum);
+      const cx = x - subHGap - childSz.width;
+      const cy = y + (isTop ? -(idx * subStepY) : idx * subStepY);
+      const placed = placeSubBone(child, depth + 1, cx, cy, branchIndex, isTop);
+      edges.push({
+        id: `${node.id}->${child.id}`,
+        fromX: x,
+        fromY: y + sz.height / 2,
+        toX: placed.x + placed.width,
+        toY: placed.y + placed.height / 2,
+        depth,
+        orientation: 'horizontal',
+        branchIndex,
+        side: 'left',
+      });
+    });
+
+    return { x, y, width: sz.width, height: sz.height };
+  };
+
+  l1Visible.forEach((child, idx) => {
+    if (visited.has(child.id)) return;
+    const isTop = idx % 2 === 0;
+    const pairIdx = Math.floor(idx / 2);
+    const spineAttachX = rootX - 54 - pairIdx * ribStepX;
+    const num = numberingMap?.get(child.id);
+    const sz = measureNode(child, 1, readCardCount(cardCounts, child.id), num);
+    const allKids = childrenIndex.get(child.id) ?? [];
+    const visKids = child.isCollapsed ? [] : allKids;
+    const extraSpan = Math.max(0, visKids.length - 1) * Math.round(subStepY * 0.72);
+    const ribDy = ribOffsetY + extraSpan;
+    const ribX = spineAttachX - 72 - sz.width / 2;
+    const ribY = isTop ? spineY - ribDy - sz.height : spineY + ribDy;
+
+    visited.add(child.id);
+    layoutNodes.push({
+      node: child,
+      depth: 1,
+      x: ribX,
+      y: ribY,
+      width: sz.width,
+      height: sz.height,
+      hasChildren: allKids.length > 0,
+      leafCount: readCardCount(cardCounts, child.id),
+      side: 'left',
+      hiddenDescendantCount: child.isCollapsed && allKids.length > 0 ? countDescendants(child.id, childrenIndex) : 0,
+      branchIndex: idx,
+      ...(num ? { numbering: num } : {}),
+    });
+
+    edges.push({
+      id: `${root.id}->${child.id}`,
+      fromX: rootX,
+      fromY: spineY,
+      toX: ribX + sz.width / 2,
+      toY: isTop ? ribY + sz.height : ribY,
+      depth: 0,
+      orientation: 'fishbone',
+      branchIndex: idx,
+      side: 'left',
+      midX: spineAttachX,
+      midY: spineY,
+    });
+
+    visKids.forEach((sub, sIdx) => {
+      if (visited.has(sub.id)) return;
+      const frac = (sIdx + 1) / (visKids.length + 1);
+      const attachX = spineAttachX + (ribX + sz.width / 2 - spineAttachX) * frac;
+      const attachY = spineY + ((isTop ? ribY + sz.height : ribY) - spineY) * frac;
+      const subNum = numberingMap?.get(sub.id);
+      const subSz = measureNode(sub, 2, readCardCount(cardCounts, sub.id), subNum);
+      const sx = attachX - 28 - subSz.width;
+      const sy = attachY - subSz.height / 2;
+      const placed = placeSubBone(sub, 2, sx, sy, idx, isTop);
+      edges.push({
+        id: `${child.id}->${sub.id}`,
+        fromX: attachX,
+        fromY: attachY,
+        toX: placed.x + placed.width,
+        toY: placed.y + placed.height / 2,
+        depth: 1,
+        orientation: 'horizontal',
+        branchIndex: idx,
+        side: 'left',
+      });
+    });
+  });
+
+  return finalizeXmindLayout(layoutNodes, edges, Boolean(freeBranchLayout));
+}
+
+/** XMind 括号图（Brace Map）布局：复用向右逻辑图骨架，但父子连线采用优雅大括号 `{` 贝塞尔形态。 */
+function layoutBraceXmind(nodes: readonly ViewNodeItem[], config: XmindLayoutConfig): LayoutResult {
+  const base = layoutHorizontalXmind(nodes, 'logic', config);
+  return {
+    ...base,
+    edges: base.edges.map((e) => ({ ...e, orientation: 'brace' as const })),
+  };
+}
+
 // ---------------------------------------------------------------------------
-// 主入口（兼容传统模式 + XMind 六态模式）
+// 主入口（兼容传统模式 + XMind 八态模式 + 自由主题）
 // ---------------------------------------------------------------------------
 
 export function layoutMindmap(
@@ -1239,10 +1450,69 @@ export function layoutMindmap(
       freeBranchLayout: options.freeBranchLayout,
       autoNumbering: options.autoNumbering,
     };
-    if (options.mode === 'org') return layoutOrgXmind(nodes, cfg);
-    if (options.mode === 'tree') return layoutTreeXmind(nodes, cfg);
-    if (options.mode === 'timeline') return layoutTimelineXmind(nodes, cfg);
-    return layoutHorizontalXmind(nodes, options.mode, cfg);
+
+    // 将自由主题子树（isFloating 根及其后代）与中心主树分离，分别布局后再合并
+    const floatingRoots = nodes.filter((n) => n.parentItemId === null && n.isFloating);
+    let mainNodes = nodes;
+    const floatingSubtreeIds = new Set<string>();
+    const floatingGroups: Array<{ root: ViewNodeItem; items: ViewNodeItem[] }> = [];
+
+    if (floatingRoots.length > 0) {
+      const childrenIdx = buildChildrenIndex(nodes);
+      const collect = (id: string, out: ViewNodeItem[]) => {
+        if (floatingSubtreeIds.has(id)) return;
+        const found = nodes.find((n) => n.id === id);
+        if (!found) return;
+        floatingSubtreeIds.add(id);
+        out.push(found);
+        for (const c of childrenIdx.get(id) ?? []) collect(c.id, out);
+      };
+      for (const fr of floatingRoots) {
+        const group: ViewNodeItem[] = [];
+        collect(fr.id, group);
+        if (group.length > 0) floatingGroups.push({ root: fr, items: group });
+      }
+      mainNodes = nodes.filter((n) => !floatingSubtreeIds.has(n.id));
+    }
+
+    const runCore = (subset: readonly ViewNodeItem[], mode: MindmapLayoutMode): LayoutResult => {
+      if (subset.length === 0) return EMPTY_LAYOUT;
+      if (mode === 'org') return layoutOrgXmind(subset, cfg);
+      if (mode === 'tree') return layoutTreeXmind(subset, cfg);
+      if (mode === 'timeline') return layoutTimelineXmind(subset, cfg);
+      if (mode === 'fishbone') return layoutFishboneXmind(subset, cfg);
+      if (mode === 'brace') return layoutBraceXmind(subset, cfg);
+      return layoutHorizontalXmind(subset, mode, cfg);
+    };
+
+    const mainResult = runCore(mainNodes, options.mode);
+    if (floatingGroups.length === 0) return mainResult;
+
+    const allNodes: LayoutNode[] = [...mainResult.nodes];
+    const allEdges: LayoutEdge[] = [...mainResult.edges];
+    floatingGroups.forEach((group, idx) => {
+      const sub = layoutHorizontalXmind(group.items, 'logic', cfg);
+      const rootItem = sub.nodes.find((ln) => ln.node.id === group.root.id);
+      const targetX = group.root.floatingPos?.x ?? mainResult.width + 80;
+      const targetY = group.root.floatingPos?.y ?? 60 + idx * 140;
+      const dx = rootItem ? targetX - rootItem.x : targetX;
+      const dy = rootItem ? targetY - rootItem.y : targetY;
+      for (const ln of sub.nodes) {
+        allNodes.push({ ...ln, x: ln.x + dx, y: ln.y + dy });
+      }
+      for (const e of sub.edges) {
+        allEdges.push({
+          ...e,
+          fromX: e.fromX + dx,
+          fromY: e.fromY + dy,
+          toX: e.toX + dx,
+          toY: e.toY + dy,
+          ...(e.midX !== undefined ? { midX: e.midX + dx } : {}),
+          ...(e.midY !== undefined ? { midY: e.midY + dy } : {}),
+        });
+      }
+    });
+    return normalizeBounds(allNodes, allEdges);
   }
 
   const opt: LayoutOptions = { ...DEFAULT_LAYOUT, ...options };
@@ -1409,6 +1679,23 @@ export function edgePath(edge: LayoutEdge): string {
     const sy = Math.sign(dy) || 1;
     const sx = Math.sign(dx) || 1;
     return `M ${edge.fromX} ${edge.fromY} L ${edge.fromX} ${edge.toY - sy * r} Q ${edge.fromX} ${edge.toY} ${edge.fromX + sx * r} ${edge.toY} L ${edge.toX} ${edge.toY}`;
+  }
+  if (edge.orientation === 'fishbone') {
+    const turnX = edge.midX ?? edge.fromX;
+    const turnY = edge.midY ?? edge.fromY;
+    return `M ${edge.fromX} ${edge.fromY} L ${turnX} ${turnY} L ${edge.toX} ${edge.toY}`;
+  }
+  if (edge.orientation === 'brace') {
+    const dx = edge.toX - edge.fromX;
+    const dy = edge.toY - edge.fromY;
+    const midX = edge.fromX + dx * 0.45;
+    if (Math.abs(dy) < 2) {
+      return `M ${edge.fromX} ${edge.fromY} L ${edge.toX} ${edge.toY}`;
+    }
+    const r = Math.min(14, Math.abs(dx) * 0.25, Math.abs(dy) * 0.35);
+    const sy = Math.sign(dy);
+    const sx = Math.sign(dx) || 1;
+    return `M ${edge.fromX} ${edge.fromY} Q ${midX} ${edge.fromY} ${midX} ${edge.fromY + sy * r} L ${midX} ${edge.toY - sy * r} Q ${midX} ${edge.toY} ${midX + sx * r} ${edge.toY} L ${edge.toX} ${edge.toY}`;
   }
   if (edge.orientation === 'timeline') {
     const turnX = edge.midX ?? edge.toX;

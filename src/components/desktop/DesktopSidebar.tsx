@@ -1,11 +1,8 @@
 /**
- * 桌面工作台左侧主库树侧边栏（Obsidian 风格多层嵌套树 · 默认 248px，支持拖拽调宽 210–340px，Ctrl+\ / ⌘\ 折叠）：
- * - 核心导航：全部笔记 / 待归库
- * - 主库多层树：每个主库内支持无限多层嵌套文件夹，文件夹同时收纳卡片流与空间视图（白板 / 导图 / 看板 / PDF）
- *   - 顶部轻量工具：树内快速过滤 / 一键折叠展开 / 新建主库
- *   - 语义微色区分 4 种空间视图，文件夹在上、视图在下，每层带垂直引导线
- *   - 支持原生拖拽把文件夹或视图拖入任意目录 / 移回主库根，支持双击行内重命名、行内新建子文件夹与完整右键菜单
- * - 底部安静工具区：已启用扩展模块 / 知识图谱 / 每日复盘 / 回收站 / 导入导出
+ * 桌面工作台左侧三段式侧边栏（经典三段 + 底部工具折叠抽屉 · 默认 248px，支持拖拽调宽 210–340px，Ctrl+\ / ⌘\ 折叠）：
+ * - 顶部固定核心导航（4 项）：起始页 / 收集箱 / 今日日记 / 全部笔记
+ * - 中部弹性滚动区：主库多层嵌套树（过滤 / 全部折展 / 新建主库 / 拖拽 / 聚焦 / 右键菜单）+ 可折叠标签树
+ * - 底部安静区：可折叠「工具与扩展」抽屉（全局待办 / 日历视图 / 间隔复习 / Lumir AI / 可选扩展）+ 紧凑双键（回收站 · 设置）
  */
 
 import {
@@ -19,8 +16,17 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '@/app/store';
+import {
+  LUMIR_ROUTE_DRAG_MIME,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  encodeDraggedRoute,
+} from '@/app/workspaceLayout';
 import { Icon } from '@/components/Icon';
+import { renderMathPlainText } from '@/components/MathFormula';
 import { ViewIcon } from '@/components/views/ViewIcon';
+import { TagTreePanel } from './TagTreePanel';
 import { cn } from '@/components/ui';
 import {
   selectCard,
@@ -33,13 +39,13 @@ import {
   selectLibraryFolders,
   selectLibraryViews,
   selectTodayCount,
+  selectTrashedCount,
   selectUnfiledCards,
   selectViewCardCount,
   selectVisibleCards,
 } from '@/domain/selectors';
 import {
   UNCATEGORIZED_LIB_ID,
-  VIEW_TYPE_LABELS,
   cardLabel,
   isInteractiveCard,
   type Card,
@@ -49,14 +55,23 @@ import {
   type WorkspaceView,
 } from '@/domain/types';
 import { getActiveSidebarModules } from '@/modules/registry';
+import { countDueFlashcards } from '@/domain/fsrs';
+import { countOpenTasks } from '@/domain/tasks';
 import { modShortcut } from '@/lib/platform';
 import { loadChatThreads } from '@/ai';
-import { AI_THREADS_SYNC_EVENT } from '@/app/events';
+import {
+  AI_THREADS_SYNC_EVENT,
+  OPEN_AI_GARDENER_EVENT,
+  OPEN_NOTE_TEMPLATES_EVENT,
+  OPEN_WEB_CLIPPER_EVENT,
+  type OpenAiGardenerDetail,
+  type OpenNoteTemplatesDetail,
+  type OpenWebClipperDetail,
+} from '@/app/events';
+import { useI18n } from '@/i18n';
 
-const SIDEBAR_MIN_W = 200;
-const SIDEBAR_MAX_W = 320;
-const SIDEBAR_DEFAULT_W = 236;
 const EXPANDED_STORAGE_KEY = 'lumir_sidebar_tree_expanded_v1';
+const TOOLS_DRAWER_STORAGE_KEY = 'lumir_sidebar_tools_open_v1';
 const SIDEBAR_CARD_PAGE_LIMIT = 50;
 
 function sortSidebarCards(cards: readonly Card[]): Card[] {
@@ -122,9 +137,19 @@ function loadExpandedState(defaultLibs: string[]): PersistedExpanded {
 
 export function DesktopSidebar() {
   const { state, actions, view } = useApp();
+  const { t, viewType } = useI18n();
   const open = state.ui.desktopSidebarOpen;
 
-  const [width, setWidth] = useState(SIDEBAR_DEFAULT_W);
+  const width = state.ui.sidebarWidth;
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const overlaySidebar = viewportWidth < 900;
   const [resizing, setResizing] = useState(false);
   const resizeRef = useRef<{ startX: number; startW: number; pointerId: number } | null>(null);
 
@@ -151,7 +176,25 @@ export function DesktopSidebar() {
 
   const todayCount = useMemo(() => selectTodayCount(state.db), [state.db]);
   const totalCards = useMemo(() => selectVisibleCards(state.db).length, [state.db]);
+  const openTasksCount = useMemo(() => countOpenTasks(state.db), [state.db]);
+  const dueFlashcardsCount = useMemo(() => countDueFlashcards(state.db), [state.db]);
+  const trashedCount = useMemo(() => selectTrashedCount(state.db), [state.db]);
   const [aiThreadCount, setAiThreadCount] = useState<number>(() => loadChatThreads().length);
+  const [toolsOpen, setToolsOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(TOOLS_DRAWER_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TOOLS_DRAWER_STORAGE_KEY, toolsOpen ? '1' : '0');
+    } catch {
+      // 隐私模式或存储受限时静默忽略
+    }
+  }, [toolsOpen]);
 
   useEffect(() => {
     const sync = () => setAiThreadCount(loadChatThreads().length);
@@ -445,9 +488,9 @@ export function DesktopSidebar() {
     const session = resizeRef.current;
     if (!session || session.pointerId !== event.pointerId) return;
     const next = Math.round(
-      Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, session.startW + (event.clientX - session.startX))),
+      Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, session.startW + (event.clientX - session.startX))),
     );
-    setWidth(next);
+    actions.setSidebarWidth(next);
   };
 
   const onResizeEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -474,10 +517,38 @@ export function DesktopSidebar() {
   const isAiPage = route.kind === 'ai';
   const isGraphPage = route.kind === 'graph';
   const isMePage = route.kind === 'review';
+  const isTasksPage = route.kind === 'tasks';
+  const isCalendarPage = route.kind === 'calendar';
+  const isFlashcardsPage = route.kind === 'flashcards';
+  const tasksEnabled = state.db.prefs.enableTasksHub !== false;
+  const calendarEnabled = state.db.prefs.enableCalendarView !== false;
+  const flashcardsEnabled = state.db.prefs.enableFlashcardsReview !== false;
+  const showTagTree = state.db.prefs.showTagTreeInSidebar !== false;
+  const renderNotesInTree = state.db.prefs.showNotesInSidebarTree === true || Boolean(normalizedFilter);
   const showAiEntry = state.db.prefs.showAiInSidebar !== false;
   const reviewEnabled = state.db.prefs.enableDailyReview === true;
   const graphEnabled = state.db.prefs.enableGraphView === true;
+  const hasDailyTools = tasksEnabled || calendarEnabled || flashcardsEnabled;
+  const hasSecondaryTools = showAiEntry || true;
   const hasExtensions = reviewEnabled || graphEnabled || activeSidebarModules.length > 0;
+  const hasToolsSection = hasSecondaryTools || hasExtensions;
+  const enabledToolsCount =
+    4 + // 知识体检 / 模板库 / 网页剪藏 / 导入导出
+    Number(showAiEntry) +
+    Number(reviewEnabled) +
+    Number(graphEnabled) +
+    activeSidebarModules.length;
+  const activeToolLabel = isAiPage
+    ? 'Lumir AI'
+    : isMePage
+      ? t('每日复盘', 'Daily Review')
+      : isGraphPage
+        ? t('知识图谱', 'Graph')
+        : activeModuleId
+          ? (activeSidebarModules.find((m) => m.moduleId === activeModuleId)?.label ?? null)
+          : null;
+  const isTrashSettingsActive = state.ui.settingsOpen && state.ui.settingsSection === 'trash';
+  const isGeneralSettingsActive = state.ui.settingsOpen && state.ui.settingsSection !== 'trash';
 
   // --- 单库子树渲染器（支持无限多层文件夹 + 视图挂载 + 过滤高亮 + 聚焦单文件夹根） ---
   const renderLibrarySubtree = (
@@ -528,7 +599,8 @@ export function DesktopSidebar() {
       const checkView = (v: WorkspaceView) =>
         libTitleMatches ||
         v.title.toLowerCase().includes(normalizedFilter) ||
-        VIEW_TYPE_LABELS[v.viewType].toLowerCase().includes(normalizedFilter);
+        viewType(v.viewType).toLowerCase().includes(normalizedFilter) ||
+        v.viewType.toLowerCase().includes(normalizedFilter);
       const checkCard = (c: Card) =>
         libTitleMatches || cardLabel(c).toLowerCase().includes(normalizedFilter);
 
@@ -603,6 +675,10 @@ export function DesktopSidebar() {
             e.stopPropagation();
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('text/plain', entry.id);
+            e.dataTransfer.setData(
+              LUMIR_ROUTE_DRAG_MIME,
+              encodeDraggedRoute({ kind: 'view', viewId: entry.id, mode: 'canvas' }),
+            );
             setDragItem({ kind: 'view', libraryId: lib.id, viewId: entry.id });
           }}
           onDragEnd={() => {
@@ -639,10 +715,16 @@ export function DesktopSidebar() {
           ) : (
             <button
               type="button"
-              onClick={() => actions.openView(entry.id)}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey) {
+                  actions.openSplitPane('horizontal', { kind: 'view', viewId: entry.id, mode: 'canvas' });
+                } else {
+                  actions.openView(entry.id);
+                }
+              }}
               onDoubleClick={() => startInlineRename({ kind: 'view', id: entry.id, title: entry.title })}
               data-sidebar-view={entry.id}
-              title={`${entry.title}（${VIEW_TYPE_LABELS[entry.viewType]} · 拖动可移入文件夹，右键管理）`}
+              title={`${entry.title} (${viewType(entry.viewType)}) · ${modShortcut('点击')}分屏打开`}
               className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[12px]"
             >
               <ViewIcon
@@ -695,6 +777,10 @@ export function DesktopSidebar() {
             e.stopPropagation();
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('text/plain', entry.id);
+            e.dataTransfer.setData(
+              LUMIR_ROUTE_DRAG_MIME,
+              encodeDraggedRoute({ kind: 'doc', cardId: entry.id }),
+            );
             setDragItem({ kind: 'card', libraryId: lib.id, cardId: entry.id });
           }}
           onDragEnd={() => {
@@ -712,9 +798,15 @@ export function DesktopSidebar() {
         >
           <button
             type="button"
-            onClick={(e) => actions.openEditor(entry.id, e.altKey ? 'peek' : 'full')}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey) {
+                actions.openSplitPane('horizontal', { kind: 'doc', cardId: entry.id });
+              } else {
+                actions.openEditor(entry.id, e.altKey ? 'peek' : 'full');
+              }
+            }}
             data-sidebar-card={entry.id}
-            title={`${label}（点击打开 · Alt+点击侧栏预览 · 拖动可移入文件夹）`}
+            title={`${label}（点击打开 · ${modShortcut('点击')}分屏 · Alt+点击侧栏预览 · 拖动可移入文件夹或主区分屏）`}
             className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[12px]"
           >
             <Icon
@@ -728,7 +820,9 @@ export function DesktopSidebar() {
                     : 'text-ink-400',
               )}
             />
-            <span className="min-w-0 flex-1 truncate">{label}</span>
+            <span className="min-w-0 flex-1 truncate">
+              {renderMathPlainText(label, `sb_c_${entry.id}`)}
+            </span>
           </button>
 
           <div className="flex shrink-0 items-center">
@@ -784,7 +878,7 @@ export function DesktopSidebar() {
       if (normalizedFilter && !visibleFolderSet.has(folder.id)) return null;
       const childFolders = childFoldersByParent.get(folder.id) ?? [];
       const childViews = viewsByFolder.get(folder.id) ?? [];
-      const childCards = cardsByFolder.get(folder.id) ?? [];
+      const childCards = renderNotesInTree ? (cardsByFolder.get(folder.id) ?? []) : [];
       const isCreatingHere =
         creatingFolder?.libraryId === lib.id && creatingFolder.parentId === folder.id;
       const hasChildren =
@@ -940,7 +1034,7 @@ export function DesktopSidebar() {
     const containerKey = focusRootFolderId;
     const rootFolders = childFoldersByParent.get(containerKey) ?? [];
     const rootViews = viewsByFolder.get(containerKey) ?? [];
-    const rootCards = cardsByFolder.get(containerKey) ?? [];
+    const rootCards = renderNotesInTree ? (cardsByFolder.get(containerKey) ?? []) : [];
     const isCreatingAtRoot =
       creatingFolder?.libraryId === lib.id && creatingFolder.parentId === containerKey;
 
@@ -978,12 +1072,24 @@ export function DesktopSidebar() {
   };
 
   return (
+    <>
+      {overlaySidebar ? (
+        <div
+          aria-hidden="true"
+          onClick={actions.toggleDesktopSidebar}
+          className="fixed inset-0 top-[42px] z-30 bg-ink-950/20 backdrop-blur-[1px]"
+        />
+      ) : null}
     <aside
       aria-label="工作台侧边栏"
       data-desktop-sidebar="true"
-      style={{ width }}
+      data-sidebar-overlay={overlaySidebar ? 'true' : undefined}
+      style={{ width: overlaySidebar ? Math.min(width, Math.max(220, viewportWidth - 48)) : width }}
       className={cn(
-        'relative flex shrink-0 flex-col bg-transparent select-none',
+        '@container flex shrink-0 flex-col select-none',
+        overlaySidebar
+          ? 'fixed inset-y-0 top-[42px] left-0 z-40 rounded-r-[12px] border-y border-r border-line bg-shell shadow-float'
+          : 'relative bg-transparent',
         resizing ? 'transition-none' : 'transition-[width] duration-150 ease-out',
       )}
     >
@@ -996,7 +1102,7 @@ export function DesktopSidebar() {
         onPointerMove={onResizeMove}
         onPointerUp={onResizeEnd}
         onPointerCancel={onResizeEnd}
-        onDoubleClick={() => setWidth(SIDEBAR_DEFAULT_W)}
+        onDoubleClick={() => actions.setSidebarWidth(SIDEBAR_WIDTH_DEFAULT)}
         title="拖动调整侧栏宽度（双击恢复默认）"
         className={cn(
           'group absolute inset-y-0 right-0 z-30 w-[6px] cursor-col-resize',
@@ -1011,8 +1117,166 @@ export function DesktopSidebar() {
         />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-4 pt-1.5">
-        {/* 区块 A：主库空间树标题与 3 键工具（过滤树 / 全部折展 / 新建主库） */}
+      {/* 区块 A：顶部固定核心导航（高频 4 项） */}
+      <nav
+        aria-label={t('核心导航', 'Core Navigation')}
+        data-sidebar-core-nav="true"
+        className="flex shrink-0 flex-col gap-0.5 border-b border-line-soft/80 px-2 pb-2 pt-1.5"
+      >
+        <button
+          type="button"
+          onClick={actions.openStartPage}
+          aria-current={isStartPage ? 'page' : undefined}
+          className={cn(
+            'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+            isStartPage
+              ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+              : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+          )}
+        >
+          <Icon
+            name="compass"
+            className={cn('h-3.5 w-3.5 shrink-0', isStartPage ? 'text-ink-900' : 'text-ink-400')}
+          />
+          <span className="min-w-0 flex-1 truncate">{t('起始页', 'Home')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={actions.openInbox}
+          aria-current={isInbox ? 'page' : undefined}
+          className={cn(
+            'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+            isInbox
+              ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+              : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+          )}
+        >
+          <Icon
+            name="inbox"
+            className={cn(
+              'h-3.5 w-3.5 shrink-0',
+              isInbox || view.inboxCount > 0 ? 'text-amber-600' : 'text-ink-400',
+            )}
+          />
+          <span className="min-w-0 flex-1 truncate">{t('收集箱', 'Inbox')}</span>
+          {view.inboxCount > 0 ? (
+            <span className="rounded-[4px] bg-amber-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-amber-800 ring-1 ring-amber-200/70">
+              {view.inboxCount}
+            </span>
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => actions.openDailyNote()}
+          title={`${t('打开或新建今日日记', 'Open or create today’s daily note')} (Alt+D)`}
+          className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
+        >
+          <Icon name="calendar" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+          <span className="min-w-0 flex-1 truncate">{t('今日日记', 'Daily Note')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={actions.openAllStream}
+          aria-current={isAllStream ? 'page' : undefined}
+          className={cn(
+            'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+            isAllStream
+              ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+              : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+          )}
+        >
+          <Icon
+            name="stream"
+            className={cn('h-3.5 w-3.5 shrink-0', isAllStream ? 'text-ink-900' : 'text-ink-400')}
+          />
+          <span className="min-w-0 flex-1 truncate">{t('全部笔记', 'All Notes')}</span>
+          <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{totalCards}</span>
+        </button>
+
+        {hasDailyTools ? (
+          <div
+            data-sidebar-daily-tools="true"
+            className="mt-1.5 flex flex-col gap-0.5 border-t border-line-soft/75 pt-1.5"
+          >
+            {tasksEnabled ? (
+              <button
+                type="button"
+                onClick={() => actions.openTasksHub()}
+                aria-current={isTasksPage ? 'page' : undefined}
+                className={cn(
+                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                  isTasksPage
+                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                )}
+              >
+                <Icon
+                  name="todo"
+                  className={cn('h-3.5 w-3.5 shrink-0', isTasksPage ? 'text-accent-600' : 'text-ink-400')}
+                />
+                <span className="min-w-0 flex-1 truncate">{t('全局待办', 'Tasks')}</span>
+                {openTasksCount > 0 ? (
+                  <span className="rounded-[4px] bg-accent-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-accent-700">
+                    {openTasksCount}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
+
+            {calendarEnabled ? (
+              <button
+                type="button"
+                onClick={() => actions.openCalendarView()}
+                aria-current={isCalendarPage ? 'page' : undefined}
+                className={cn(
+                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                  isCalendarPage
+                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                )}
+              >
+                <Icon
+                  name="clock"
+                  className={cn('h-3.5 w-3.5 shrink-0', isCalendarPage ? 'text-jade-600' : 'text-ink-400')}
+                />
+                <span className="min-w-0 flex-1 truncate">{t('日历视图', 'Calendar')}</span>
+              </button>
+            ) : null}
+
+            {flashcardsEnabled ? (
+              <button
+                type="button"
+                onClick={() => actions.openFlashcardsReview()}
+                aria-current={isFlashcardsPage ? 'page' : undefined}
+                className={cn(
+                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                  isFlashcardsPage
+                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                )}
+              >
+                <Icon
+                  name="flip"
+                  className={cn('h-3.5 w-3.5 shrink-0', isFlashcardsPage ? 'text-jade-600' : 'text-ink-400')}
+                />
+                <span className="min-w-0 flex-1 truncate">{t('间隔复习', 'Flashcards')}</span>
+                {dueFlashcardsCount > 0 ? (
+                  <span className="rounded-[4px] bg-jade-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-jade-700">
+                    {dueFlashcardsCount}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </nav>
+
+      {/* 区块 B：中部弹性滚动区（主库多层树 + 可折叠嵌套标签树） */}
+      <div className="min-h-0 flex-1 overflow-y-auto border-t border-line-soft/80 px-2.5 pb-3 pt-2.5">
+        {/* 主库空间树标题与 3 键工具（过滤树 / 全部折展 / 新建主库） */}
         <div
           className="mb-1.5 flex items-center justify-between gap-1 px-2"
           onContextMenu={(e) => {
@@ -1028,15 +1292,15 @@ export function DesktopSidebar() {
               className="press -ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-semibold text-accent-700 transition-colors hover:bg-accent-50"
             >
               <Icon name="arrowLeft" className="h-3 w-3 shrink-0" />
-              <span>全部主库</span>
+              <span>{t('全部主库', 'All Libraries')}</span>
             </button>
           ) : (
             <span
               onDoubleClick={toggleCollapseAll}
-              title="主库空间树（双击全部展开/折叠）"
+              title={t('主库空间树（双击全部展开/折叠）', 'Libraries (double-click to expand/collapse all)')}
               className="text-[11px] font-semibold tracking-wider text-ink-400"
             >
-              主库
+              {t('主库', 'Libraries')}
             </span>
           )}
 
@@ -1050,8 +1314,8 @@ export function DesktopSidebar() {
                 });
               }}
               aria-pressed={filterOpen}
-              aria-label={focusedTarget ? '在聚焦目录内筛选' : '筛选主库、文件夹与视图'}
-              title={focusedTarget ? '在聚焦目录内筛选' : '筛选目录树'}
+              aria-label={focusedTarget ? t('在聚焦目录内筛选', 'Filter focused folder') : t('筛选主库、文件夹与视图', 'Filter sidebar tree')}
+              title={focusedTarget ? t('在聚焦目录内筛选', 'Filter focused folder') : t('筛选目录树', 'Filter sidebar')}
               className={cn(
                 'press grid h-5 w-5 place-items-center rounded transition-colors',
                 filterOpen || normalizedFilter
@@ -1064,8 +1328,8 @@ export function DesktopSidebar() {
             <button
               type="button"
               onClick={toggleCollapseAll}
-              aria-label={anyExpanded ? '全部折叠' : '全部展开'}
-              title={anyExpanded ? '全部折叠目录树' : '全部展开目录树'}
+              aria-label={anyExpanded ? t('全部折叠', 'Collapse all') : t('全部展开', 'Expand all')}
+              title={anyExpanded ? t('全部折叠目录树', 'Collapse all') : t('全部展开目录树', 'Expand all')}
               className="press grid h-5 w-5 place-items-center rounded text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
             >
               <Icon name={anyExpanded ? 'collapseAll' : 'expandAll'} className="h-3 w-3" />
@@ -1074,8 +1338,8 @@ export function DesktopSidebar() {
               <button
                 type="button"
                 onClick={actions.clearFocusedFolder}
-                title="退出文件夹聚焦"
-                aria-label="退出文件夹聚焦"
+                title={t('退出文件夹聚焦', 'Exit folder focus')}
+                aria-label={t('退出文件夹聚焦', 'Exit folder focus')}
                 className="press grid h-5 w-5 place-items-center rounded text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
               >
                 <Icon name="close" className="h-3 w-3" />
@@ -1084,8 +1348,8 @@ export function DesktopSidebar() {
               <button
                 type="button"
                 onClick={() => actions.openNewLibrarySheet(false)}
-                title="新建主库"
-                aria-label="新建主库"
+                title={t('新建主库', 'New Library')}
+                aria-label={t('新建主库', 'New Library')}
                 className="press grid h-5 w-5 place-items-center rounded text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
               >
                 <Icon name="plus" className="h-3.5 w-3.5" />
@@ -1109,8 +1373,8 @@ export function DesktopSidebar() {
                     setFilterOpen(false);
                   }
                 }}
-                placeholder="过滤主库、文件夹、视图、笔记…"
-                aria-label="过滤主库目录树"
+                placeholder={t('过滤主库、文件夹、视图、笔记…', 'Filter libraries, folders, views, notes…')}
+                aria-label={t('过滤主库目录树', 'Filter sidebar tree')}
                 className="min-w-0 flex-1 bg-transparent text-[11.5px] text-ink-900 outline-none placeholder:text-ink-400"
               />
               {filterQuery ? (
@@ -1459,195 +1723,266 @@ export function DesktopSidebar() {
           })}
         </div>
         )}
+
+        {!focusedTarget && showTagTree ? <TagTreePanel /> : null}
       </div>
 
-      {/* 区块 B：左下角工作台底座（起始页 / 收集箱 / 全部笔记 / Lumir AI / 可选扩展 / 唯一设置入口） */}
-      <div className="flex shrink-0 flex-col gap-0.5 border-t border-line-soft px-2 py-2">
-        <nav aria-label="核心工作台" className="flex flex-col gap-0.5">
-          <button
-            type="button"
-            onClick={actions.openStartPage}
-            aria-current={isStartPage ? 'page' : undefined}
-            className={cn(
-              'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-              isStartPage
-                ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-            )}
-          >
-            <Icon
-              name="compass"
-              className={cn('h-3.5 w-3.5 shrink-0', isStartPage ? 'text-ink-900' : 'text-ink-400')}
-            />
-            <span className="min-w-0 flex-1 truncate">起始页</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={actions.openInbox}
-            aria-current={isInbox ? 'page' : undefined}
-            className={cn(
-              'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-              isInbox
-                ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-            )}
-          >
-            <Icon
-              name="inbox"
-              className={cn(
-                'h-3.5 w-3.5 shrink-0',
-                isInbox || view.inboxCount > 0 ? 'text-amber-600' : 'text-ink-400',
-              )}
-            />
-            <span className="min-w-0 flex-1 truncate">收集箱</span>
-            {view.inboxCount > 0 ? (
-              <span className="rounded-[4px] bg-amber-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-amber-800 ring-1 ring-amber-200/70">
-                {view.inboxCount}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            onClick={actions.openAllStream}
-            aria-current={isAllStream ? 'page' : undefined}
-            className={cn(
-              'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-              isAllStream
-                ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-            )}
-          >
-            <Icon
-              name="stream"
-              className={cn('h-3.5 w-3.5 shrink-0', isAllStream ? 'text-ink-900' : 'text-ink-400')}
-            />
-            <span className="min-w-0 flex-1 truncate">全部笔记</span>
-            <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{totalCards}</span>
-          </button>
-
-          {showAiEntry ? (
+      {/* 区块 C：底部安静工具区（可折叠「更多工具」抽屉 + 紧凑双键：回收站 · 设置） */}
+      <div className="flex shrink-0 flex-col border-t border-line-soft/85 px-2 py-2">
+        {hasToolsSection ? (
+          <div className="flex flex-col">
             <button
               type="button"
-              onClick={() => actions.openAiWorkbench()}
-              aria-current={isAiPage ? 'page' : undefined}
+              onClick={() => setToolsOpen((prev) => !prev)}
+              aria-expanded={toolsOpen}
+              data-sidebar-tools-toggle="true"
               className={cn(
-                'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                isAiPage
-                  ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                  : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                'press flex h-7 w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-[11.5px] transition-colors hover:bg-black/[0.045]',
+                !toolsOpen && activeToolLabel
+                  ? 'bg-surface/80 font-medium text-ink-900 shadow-hairline'
+                  : 'font-semibold text-ink-500 hover:text-ink-900',
               )}
             >
-              <Icon
-                name="sparkles"
-                className={cn('h-3.5 w-3.5 shrink-0', isAiPage ? 'text-accent-600' : 'text-ink-400')}
-              />
-              <span className="min-w-0 flex-1 truncate">Lumir AI</span>
-              {aiThreadCount > 0 ? (
-                <span className="font-mono text-[10px] tabular-nums text-ink-400">{aiThreadCount}</span>
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <Icon
+                  name="chevronRight"
+                  className={cn(
+                    'h-3 w-3 shrink-0 text-ink-400 transition-transform duration-150',
+                    toolsOpen && 'rotate-90',
+                  )}
+                  strokeWidth={2.2}
+                />
+                <span className="shrink-0 whitespace-nowrap">{t('更多工具', 'More Tools')}</span>
+                {!toolsOpen && activeToolLabel ? (
+                  <span className="inline-flex min-w-0 items-center gap-1 rounded-[4px] bg-accent-50 px-1.5 py-[1px] text-[10.5px] font-medium text-accent-700">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-500" aria-hidden="true" />
+                    <span className="truncate">{activeToolLabel}</span>
+                  </span>
+                ) : null}
+              </span>
+              {!toolsOpen ? (
+                <span className="shrink-0 font-mono text-[10px] font-normal tabular-nums text-ink-400">
+                  {enabledToolsCount}
+                </span>
               ) : null}
             </button>
-          ) : null}
-        </nav>
 
-        {/* 可选扩展区：默认关闭零存在感，仅在设置开启后静默浮现 */}
-        {hasExtensions ? (
-          <div className="mt-1 flex flex-col gap-0.5 border-t border-line-soft/75 pt-1">
-            {reviewEnabled ? (
-              <button
-                type="button"
-                onClick={() => actions.setActiveTab('me')}
-                aria-current={isMePage ? 'page' : undefined}
-                className={cn(
-                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                  isMePage
-                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                )}
+            {toolsOpen ? (
+              <div
+                data-sidebar-tools-list="true"
+                className="mt-1 flex max-h-[38vh] flex-col gap-0.5 overflow-y-auto pr-0.5"
               >
-                <Icon
-                  name="calendar"
-                  className={cn('h-3.5 w-3.5 shrink-0', isMePage ? 'text-ink-900' : 'text-ink-400')}
-                />
-                <span className="min-w-0 flex-1 truncate">每日复盘</span>
-                {todayCount > 0 ? (
-                  <span className="font-mono text-[10.5px] tabular-nums text-jade-700">+{todayCount}</span>
+                {showAiEntry ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.openAiWorkbench()}
+                    aria-current={isAiPage ? 'page' : undefined}
+                    className={cn(
+                      'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                      isAiPage
+                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                        : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                    )}
+                  >
+                    <Icon
+                      name="sparkles"
+                      className={cn('h-3.5 w-3.5 shrink-0', isAiPage ? 'text-accent-600' : 'text-ink-400')}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{t('Lumir AI 工作台', 'Lumir AI Workbench')}</span>
+                    {aiThreadCount > 0 ? (
+                      <span className="font-mono text-[10px] tabular-nums text-ink-400">{aiThreadCount}</span>
+                    ) : null}
+                  </button>
                 ) : null}
-              </button>
-            ) : null}
 
-            {graphEnabled ? (
-              <button
-                type="button"
-                onClick={() => actions.openGraphView()}
-                aria-current={isGraphPage ? 'page' : undefined}
-                className={cn(
-                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                  isGraphPage
-                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                )}
-              >
-                <Icon
-                  name="graph"
-                  className={cn('h-3.5 w-3.5 shrink-0', isGraphPage ? 'text-accent-600' : 'text-ink-400')}
-                />
-                <span className="min-w-0 flex-1 truncate">知识图谱</span>
-              </button>
-            ) : null}
-
-            {activeSidebarModules.map((mod) => {
-              const active = activeModuleId === mod.moduleId;
-              const badge = mod.badge?.(state.db);
-              return (
                 <button
-                  key={mod.moduleId}
                   type="button"
-                  onClick={() => actions.openModuleView(mod.moduleId)}
-                  aria-current={active ? 'page' : undefined}
-                  data-sidebar-module={mod.moduleId}
-                  className={cn(
-                    'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                    active
-                      ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                      : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                  )}
+                  onClick={() => {
+                    const libId = route.kind === 'library' ? route.libraryId : null;
+                    window.dispatchEvent(
+                      new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
+                        detail: { libraryId: libId },
+                      }),
+                    );
+                  }}
+                  className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
                 >
-                  <Icon
-                    name={mod.icon}
-                    className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-accent-600' : 'text-ink-400')}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{mod.label}</span>
-                  {badge !== null && badge !== undefined ? (
-                    <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{badge}</span>
-                  ) : null}
+                  <Icon name="sparkle" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+                  <span className="min-w-0 flex-1 truncate">{t('AI 知识体检', 'Knowledge Gardener')}</span>
                 </button>
-              );
-            })}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const libId = route.kind === 'library' ? route.libraryId : undefined;
+                    const folderId = route.kind === 'library' ? (route.folderId ?? null) : null;
+                    window.dispatchEvent(
+                      new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                        detail: { mode: 'create', libraryId: libId, folderId },
+                      }),
+                    );
+                  }}
+                  className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
+                >
+                  <Icon name="layers" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+                  <span className="min-w-0 flex-1 truncate">{t('文档模板库', 'Templates')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const libId = route.kind === 'library' ? route.libraryId : undefined;
+                    window.dispatchEvent(
+                      new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
+                        detail: { libraryId: libId },
+                      }),
+                    );
+                  }}
+                  className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
+                >
+                  <Icon name="globe" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+                  <span className="min-w-0 flex-1 truncate">{t('网页剪藏', 'Web Clipper')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => actions.openShare({})}
+                  className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
+                >
+                  <Icon name="share" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+                  <span className="min-w-0 flex-1 truncate">{t('导入 / 导出中心', 'Import / Export')}</span>
+                </button>
+
+                {hasSecondaryTools && hasExtensions ? (
+                  <div className="my-1 h-px bg-line-soft/75" aria-hidden="true" />
+                ) : null}
+
+                {reviewEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.setActiveTab('me')}
+                    aria-current={isMePage ? 'page' : undefined}
+                    className={cn(
+                      'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                      isMePage
+                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                        : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                    )}
+                  >
+                    <Icon
+                      name="calendar"
+                      className={cn('h-3.5 w-3.5 shrink-0', isMePage ? 'text-ink-900' : 'text-ink-400')}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{t('每日复盘', 'Daily Review')}</span>
+                    {todayCount > 0 ? (
+                      <span className="font-mono text-[10.5px] tabular-nums text-jade-700">+{todayCount}</span>
+                    ) : null}
+                  </button>
+                ) : null}
+
+                {graphEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.openGraphView()}
+                    aria-current={isGraphPage ? 'page' : undefined}
+                    className={cn(
+                      'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                      isGraphPage
+                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                        : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                    )}
+                  >
+                    <Icon
+                      name="graph"
+                      className={cn('h-3.5 w-3.5 shrink-0', isGraphPage ? 'text-accent-600' : 'text-ink-400')}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{t('知识图谱', 'Knowledge Graph')}</span>
+                  </button>
+                ) : null}
+
+                {activeSidebarModules.map((mod) => {
+                  const active = activeModuleId === mod.moduleId;
+                  const badge = mod.badge?.(state.db);
+                  return (
+                    <button
+                      key={mod.moduleId}
+                      type="button"
+                      onClick={() => actions.openModuleView(mod.moduleId)}
+                      aria-current={active ? 'page' : undefined}
+                      data-sidebar-module={mod.moduleId}
+                      className={cn(
+                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                        active
+                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                      )}
+                    >
+                      <Icon
+                        name={mod.icon}
+                        className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-accent-600' : 'text-ink-400')}
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        {mod.moduleId === 'custom_card_studio'
+                          ? t('自定义卡片工坊', 'Custom Card Studio')
+                          : mod.label}
+                      </span>
+                      {badge !== null && badge !== undefined ? (
+                        <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{badge}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         ) : null}
 
-        {/* 最底行唯一系统入口：设置（内含回收站、功能扩展、存储备份） */}
-        <div className="mt-1 border-t border-line-soft/75 pt-1">
+        {/* 最底行紧凑双键：回收站 · 设置 */}
+        <div
+          className={cn(
+            'flex items-center gap-1',
+            hasToolsSection && 'mt-1.5 border-t border-line-soft/75 pt-1.5',
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => actions.openSettingsSection('trash')}
+            aria-label={t('回收站', 'Trash')}
+            title={t('打开回收站并恢复或清空已删除笔记', 'Open Trash to restore or permanently delete notes')}
+            className={cn(
+              'press flex h-7 min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-left text-[12px] transition-colors',
+              isTrashSettingsActive
+                ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                : 'font-medium text-ink-500 hover:bg-black/[0.045] hover:text-ink-950',
+            )}
+          >
+            <Icon
+              name="trash"
+              className={cn('h-3.5 w-3.5 shrink-0', isTrashSettingsActive ? 'text-ink-900' : 'text-ink-400')}
+            />
+            <span className="min-w-0 flex-1 truncate">{t('回收站', 'Trash')}</span>
+            {trashedCount > 0 ? (
+              <span className="shrink-0 font-mono text-[10px] tabular-nums text-ink-400">{trashedCount}</span>
+            ) : null}
+          </button>
+
           <button
             type="button"
             onClick={actions.openSettings}
-            aria-label={`设置 (${modShortcut(',')})`}
-            title={`偏好设置 · 含功能扩展开关、回收站与备份 (${modShortcut(',')})`}
+            aria-label={`${t('设置', 'Settings')} (${modShortcut(',')})`}
+            title={`${t('偏好设置 · 含功能扩展开关与存储备份', 'Preferences, Modules & Backup')} (${modShortcut(',')})`}
             className={cn(
-              'press flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-              state.ui.settingsOpen
+              'press flex h-7 min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-left text-[12px] transition-colors',
+              isGeneralSettingsActive
                 ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
                 : 'font-medium text-ink-500 hover:bg-black/[0.045] hover:text-ink-950',
             )}
           >
             <Icon
               name="settings"
-              className={cn('h-3.5 w-3.5 shrink-0', state.ui.settingsOpen ? 'text-ink-900' : 'text-ink-400')}
+              className={cn('h-3.5 w-3.5 shrink-0', isGeneralSettingsActive ? 'text-ink-900' : 'text-ink-400')}
             />
-            <span className="min-w-0 flex-1 truncate">设置</span>
-            <span className="font-mono text-[10px] text-ink-400">{modShortcut(',')}</span>
+            <span className="min-w-0 flex-1 truncate">{t('设置', 'Settings')}</span>
           </button>
         </div>
       </div>
@@ -1675,7 +2010,7 @@ export function DesktopSidebar() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-ink-800 hover:bg-paper-deep hover:text-ink-950"
                   >
                     <Icon name="edit" className="h-3.5 w-3.5 text-ink-400" />
-                    <span>新建笔记</span>
+                    <span>{t('新建笔记', 'New Note')}</span>
                   </button>
                   <button
                     type="button"
@@ -1684,7 +2019,7 @@ export function DesktopSidebar() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
                     <Icon name="folderPlus" className="h-3.5 w-3.5 text-ink-400" />
-                    <span>新建文件夹</span>
+                    <span>{t('新建文件夹', 'New Folder')}</span>
                   </button>
                   <div className="my-1 h-px bg-line-soft" />
                   <button
@@ -1693,13 +2028,12 @@ export function DesktopSidebar() {
                     onClick={() => {
                       const lib = ctxMenu.library;
                       setCtxMenu(null);
-                      actions.selectVault(lib.id);
-                      actions.openNewViewSheet('board', null);
+                      actions.createQuickView('board', { libraryId: lib.id, folderId: null });
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
                     <ViewIcon viewType="board" className="h-3.5 w-3.5 text-accent-600" />
-                    <span>新建自由白板</span>
+                    <span>{t('新建自由白板', 'New Whiteboard')}</span>
                   </button>
                   <button
                     type="button"
@@ -1713,7 +2047,7 @@ export function DesktopSidebar() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
                     <ViewIcon viewType="mindmap" className="h-3.5 w-3.5 text-jade-600" />
-                    <span>新建思维导图</span>
+                    <span>{t('新建思维导图', 'New Mindmap')}</span>
                   </button>
                   <button
                     type="button"
@@ -1727,7 +2061,7 @@ export function DesktopSidebar() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
                     <ViewIcon viewType="kanban" className="h-3.5 w-3.5 text-amber-600" />
-                    <span>新建多列看板</span>
+                    <span>{t('新建多列看板', 'New Kanban')}</span>
                   </button>
                   <button
                     type="button"
@@ -1741,7 +2075,7 @@ export function DesktopSidebar() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
                     <Icon name="pdf" className="h-3.5 w-3.5 text-rose-500" />
-                    <span>导入 PDF 论文…</span>
+                    <span>{t('导入 PDF 论文…', 'Import PDF…')}</span>
                   </button>
                 </>
               ) : ctxMenu.kind === 'library' ? (
@@ -2001,7 +2335,7 @@ export function DesktopSidebar() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
                     <Icon name="file" className="h-3.5 w-3.5 text-ink-400" />
-                    <span>打开笔记</span>
+                    <span>{t('打开笔记', 'Open Note')}</span>
                   </button>
                   <button
                     type="button"
@@ -2013,8 +2347,21 @@ export function DesktopSidebar() {
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
+                    <Icon name="panelRight" className="h-3.5 w-3.5 text-ink-400" />
+                    <span>{t('在右侧栏预览', 'Open in Side Pane')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = ctxMenu.card;
+                      setCtxMenu(null);
+                      actions.openSplitPane('horizontal', { kind: 'doc', cardId: target.id });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
                     <Icon name="columns" className="h-3.5 w-3.5 text-ink-400" />
-                    <span>在右侧栏预览</span>
+                    <span>{t('在分屏中打开', 'Open in Split Pane')}</span>
                   </button>
                   <button
                     type="button"
@@ -2027,7 +2374,7 @@ export function DesktopSidebar() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
                   >
                     <Icon name="pin" className="h-3.5 w-3.5 text-ink-400" />
-                    <span>{ctxMenu.card.pinnedAt ? '取消置顶' : '置顶此笔记'}</span>
+                    <span>{ctxMenu.card.pinnedAt ? t('取消置顶', 'Unpin') : t('置顶此笔记', 'Pin Note')}</span>
                   </button>
 
                   <button
@@ -2137,7 +2484,20 @@ export function DesktopSidebar() {
                       viewType={ctxMenu.view.viewType}
                       className={cn('h-3.5 w-3.5', VIEW_ICON_TONE[ctxMenu.view.viewType])}
                     />
-                    <span>打开{VIEW_TYPE_LABELS[ctxMenu.view.viewType]}</span>
+                    <span>{t('打开', 'Open')} {viewType(ctxMenu.view.viewType)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = ctxMenu.view;
+                      setCtxMenu(null);
+                      actions.openSplitPane('horizontal', { kind: 'view', viewId: target.id, mode: 'canvas' });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                  >
+                    <Icon name="columns" className="h-3.5 w-3.5 text-ink-400" />
+                    <span>{t('在分屏中打开', 'Open in Split Pane')}</span>
                   </button>
 
                   <button
@@ -2250,5 +2610,6 @@ export function DesktopSidebar() {
           )
         : null}
     </aside>
+    </>
   );
 }

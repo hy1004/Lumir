@@ -63,6 +63,8 @@ import { CARD_SHELF_DROP_EVENT, type CardShelfDropDetail } from '@/components/ca
 import { Icon } from '@/components/Icon';
 import { Button, EmptyState, cn } from '@/components/ui';
 import { BoardInkLayer, type BoardInkMode } from './BoardInkLayer';
+import { BoardMinimap } from './BoardMinimap';
+import { BoardTextNodesLayer } from './BoardTextNodesLayer';
 import {
   selectBoardItems,
   selectBoardSections,
@@ -86,6 +88,8 @@ import {
   viewEdges,
   type BoardAnchor,
   type BoardEdge,
+  type BoardEdgeArrow,
+  type BoardEdgeStyle,
   type Card,
   type DisplayMode,
   type SectionColor,
@@ -95,6 +99,7 @@ import {
 } from '@/domain/types';
 import { ViewIcon } from './ViewIcon';
 import { usePinchZoom } from './usePinchZoom';
+import { useI18n } from '@/i18n';
 
 // ---------------------------------------------------------------------------
 // 几何 / 手势常量
@@ -601,6 +606,54 @@ function handleOffsetStyle(anchor: BoardAnchor, width: number, height: number, h
   }
 }
 
+const EDGE_COLOR_HEX: Record<SectionColor, string> = {
+  slate: '#64748b',
+  indigo: '#0284c7',
+  emerald: '#059669',
+  amber: '#d97706',
+  rose: '#e11d48',
+};
+
+const CARD_COLOR_ACCENT: Record<SectionColor, string> = {
+  slate: 'border-t-[3px] border-t-slate-400 bg-slate-50/35 dark:bg-slate-900/20',
+  indigo: 'border-t-[3px] border-t-sky-500 bg-sky-50/35 dark:bg-sky-950/25',
+  emerald: 'border-t-[3px] border-t-emerald-500 bg-emerald-50/35 dark:bg-emerald-950/25',
+  amber: 'border-t-[3px] border-t-amber-500 bg-amber-50/40 dark:bg-amber-950/25',
+  rose: 'border-t-[3px] border-t-rose-500 bg-rose-50/35 dark:bg-rose-950/25',
+};
+
+function buildStyledEdge(
+  start: Point,
+  startAnchor: BoardAnchor,
+  end: Point,
+  endAnchor: BoardAnchor,
+  style: BoardEdgeStyle | undefined,
+): { path: string; mid: Point } {
+  if (style === 'straight') {
+    return {
+      path: `M ${start.x} ${start.y} L ${end.x} ${end.y}`,
+      mid: { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 },
+    };
+  }
+  if (style === 'elbow') {
+    const horizontal = startAnchor === 'left' || startAnchor === 'right';
+    if (horizontal) {
+      const mx = (start.x + end.x) / 2;
+      return {
+        path: `M ${start.x} ${start.y} L ${mx} ${start.y} L ${mx} ${end.y} L ${end.x} ${end.y}`,
+        mid: { x: mx, y: (start.y + end.y) / 2 },
+      };
+    }
+    const my = (start.y + end.y) / 2;
+    return {
+      path: `M ${start.x} ${start.y} L ${start.x} ${my} L ${end.x} ${my} L ${end.x} ${end.y}`,
+      mid: { x: (start.x + end.x) / 2, y: my },
+    };
+  }
+  const { path, control1, control2 } = buildBezier(start, startAnchor, end, endAnchor);
+  return { path, mid: cubicPointAt(start, control1, control2, end, 0.5) };
+}
+
 /**
  * 三次贝塞尔：控制点沿锚点法线方向外推，让线「垂直离开卡片」而不是斜着穿过去。
  * 距离随两端距离增长（36–180），近的两张卡不会甩出大回环，远的也不会贴成直线。
@@ -798,6 +851,7 @@ export interface BoardViewProps {
 
 export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
   const { state, actions, view } = useApp();
+  const { t } = useI18n();
 
   // -------------------------------------------------------------------------
   // 领域数据（Section 分组 / 全部卡片 / 游离卡片都来自领域层，组件不自己推）
@@ -974,6 +1028,9 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
   const [marqueeMode, setMarqueeMode] = useState(false);
   /** v3.3：白板自由墨迹模式（钢笔 / 荧光笔 / 橡皮；持久化到旁路 annotations 仓） */
   const [inkMode, setInkMode] = useState<BoardInkMode>('off');
+  /** Heptabase Pro：交互小地图与嵌套视图传送门选择器 */
+  const [minimapOpen, setMinimapOpen] = useState(true);
+  const [portalPickerOpen, setPortalPickerOpen] = useState(false);
   const sectionResizeRef = useRef<SectionResizeSession | null>(null);
   /** Section resize 的本地预览：拖动中只改这里，pointerup 才提交一次 */
   const [sectionResize, setSectionResize] = useState<SectionResizePreview | null>(null);
@@ -1010,6 +1067,25 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
   // 派生索引
   // -------------------------------------------------------------------------
   const itemById = useMemo(() => new Map(boardItems.map((entry) => [entry.item.id, entry])), [boardItems]);
+
+  // 画布主从联动：当右侧伴随栏已打开时，切换选中卡片（单击 / 键盘 / 反链跳转）自动同步右侧关联笔记
+  useEffect(() => {
+    if (state.ui.route.kind !== 'view' || state.ui.route.viewId !== activeView.id) return;
+    const dock = state.ui.desktopRightDock;
+    if (dock !== 'editor' && dock !== 'info' && dock !== 'split') return;
+    const activeId = state.ui.activeBoardItemId;
+    if (!activeId) return;
+    const entry = itemById.get(activeId);
+    if (!entry) return;
+    actions.syncDockCard(entry.card.id);
+  }, [
+    actions,
+    activeView.id,
+    itemById,
+    state.ui.activeBoardItemId,
+    state.ui.desktopRightDock,
+    state.ui.route,
+  ]);
 
   /**
    * 全部内容的世界坐标包围盒：
@@ -1861,6 +1937,14 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
     zoomAt(cameraRef.current.zoom + delta, centerX, centerY);
   };
 
+  const resetZoom100 = () => {
+    const canvas = canvasRef.current;
+    const rect = canvas?.getBoundingClientRect();
+    const centerX = rect ? rect.left + rect.width / 2 : 0;
+    const centerY = rect ? rect.top + rect.height / 2 : 0;
+    zoomAt(1, centerX, centerY);
+  };
+
   const focusSection = (group: BoardSectionGroup) => {
     setFocusedSectionId(group.section.id);
     animateCameraTo(
@@ -2556,6 +2640,13 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
       actions.clearSelection();
     }
     actions.setActiveBoardItem(entry.item.id);
+    if (
+      state.ui.desktopRightDock === 'editor' ||
+      state.ui.desktopRightDock === 'info' ||
+      state.ui.desktopRightDock === 'split'
+    ) {
+      actions.syncDockCard(entry.card.id);
+    }
   };
 
   /** 卡片双击：在右侧伴随栏打开卡片阅读与编辑（不冒泡到画布双击加卡）。 */
@@ -3015,12 +3106,12 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
     // 终点稍微往外退 4px，让箭头刚好轻吻卡片边缘而不扎进卡片底下
     const endDir = anchorDirection(toAnchor);
     const end = { x: rawEnd.x + endDir.x * 4, y: rawEnd.y + endDir.y * 4 };
-    const { path, control1, control2 } = buildBezier(start, fromAnchor, end, toAnchor);
+    const { path, mid } = buildStyledEdge(start, fromAnchor, end, toAnchor, edge.style);
     edgeGeometry.push({
       edge,
       path,
       end,
-      mid: cubicPointAt(start, control1, control2, end, 0.5),
+      mid,
     });
   }
 
@@ -3450,6 +3541,20 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
             >
               <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--color-accent-600)" />
             </marker>
+            {SECTION_COLORS.map((c) => (
+              <marker
+                key={c}
+                id={`board-arrow-${c}-${activeView.id}`}
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6.5"
+                markerHeight="6.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={EDGE_COLOR_HEX[c]} />
+              </marker>
+            ))}
           </defs>
           {edgeGeometry.map((geometry) => {
             if (
@@ -3461,6 +3566,18 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
             const isEditing = editingEdgeId === geometry.edge.id;
             const isHovered = hoveredEdgeId === geometry.edge.id;
             const highlighted = isEditing || isHovered;
+            const edgeColor = geometry.edge.color;
+            const strokeColor = highlighted
+              ? 'var(--color-accent-600)'
+              : edgeColor
+                ? EDGE_COLOR_HEX[edgeColor]
+                : 'var(--color-ink-400)';
+            const markerId = highlighted
+              ? `board-arrow-active-${activeView.id}`
+              : edgeColor
+                ? `board-arrow-${edgeColor}-${activeView.id}`
+                : `board-arrow-idle-${activeView.id}`;
+            const arrowMode: BoardEdgeArrow = geometry.edge.arrow ?? 'end';
             return (
               <g key={geometry.edge.id}>
                 {/* 14px 宽透明点击热区：直接点线条任意位置即可选中编辑/反转/删除 */}
@@ -3486,11 +3603,13 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                 <path
                   d={geometry.path}
                   fill="none"
-                  stroke={highlighted ? 'var(--color-accent-600)' : 'var(--color-ink-400)'}
-                  strokeOpacity={highlighted ? 1 : 0.72}
+                  stroke={strokeColor}
+                  strokeOpacity={highlighted ? 1 : edgeColor ? 0.88 : 0.72}
                   strokeWidth={highlighted ? 2.4 : 1.75}
+                  strokeDasharray={geometry.edge.dashed ? '6 4' : undefined}
                   strokeLinecap="round"
-                  markerEnd={`url(#${highlighted ? `board-arrow-active-${activeView.id}` : `board-arrow-idle-${activeView.id}`})`}
+                  markerStart={arrowMode === 'both' ? `url(#${markerId})` : undefined}
+                  markerEnd={arrowMode !== 'none' ? `url(#${markerId})` : undefined}
                 />
               </g>
             );
@@ -3514,6 +3633,12 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
           className="pointer-events-none absolute left-0 top-0 z-[2] origin-top-left"
           style={{ transform: cameraTransform, transformOrigin: '0 0' }}
         >
+          <BoardTextNodesLayer
+            viewId={activeView.id}
+            nodes={activeView.config?.boardTextNodes ?? []}
+            zoom={camera.zoom}
+            locked={boardLocked}
+          />
           {boardItems.map((entry) => {
             const { item, card } = entry;
             if (hiddenBoardCardItemIds.has(item.id)) return null;
@@ -3604,6 +3729,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                     if (open) actions.setActiveBoardItem(entry.item.id);
                   }}
                   className={cn(
+                    item.cardColor && CARD_COLOR_ACCENT[item.cardColor],
                     isActive && !isDragging && 'ring-2 ring-accent-500/65 shadow-card',
                     isConnectTarget && 'ring-2 ring-accent-500 shadow-card',
                     isMarqueeHit && !isDragging && 'ring-2 ring-accent-500/80',
@@ -3804,32 +3930,12 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
           })}
         </div>
 
-        {/* 空态：没有卡片时给明确的「放入卡片」入口（有分区但仍空也提示） */}
-        {isEmptyBoard ? (
-          <div className="pointer-events-none absolute inset-0 z-[3] flex items-center justify-center p-4">
-            <div data-board-chrome className="pointer-events-auto w-full max-w-sm">
-              <EmptyState
-                icon={<ViewIcon viewType="board" className="h-6 w-6" />}
-                title="自由白板还是空的"
-                description="从主库挑一张卡放进来；放进分区的未归类卡片会自动归入当前主库。"
-                action={
-                  <>
-                    <Button variant="accent" size="md" onClick={openShelf} aria-label="打开卡片仓，放入第一张卡片">
-                      <Icon name="plus" className="h-3.5 w-3.5" />
-                      放入卡片
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="md"
-                      onClick={createSection}
-                      aria-label="在当前视口中心新建第一个分区"
-                    >
-                      新建分区
-                    </Button>
-                  </>
-                }
-              />
-            </div>
+        {/* 极简轻提示：新建空白白板直接呈现干净画布，不弹出选框遮挡视线 */}
+        {isEmptyBoard && sections.length === 0 ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-16 z-[2] flex justify-center px-4">
+            <p className="rounded-full bg-paper/80 px-3 py-1 text-[11.5px] text-ink-400 backdrop-blur-sm">
+              {t('双击空白放入卡片 · 右键新建卡片或分区', 'Double-click to place cards · Right-click to add card or section')}
+            </p>
           </div>
         ) : null}
 
@@ -3850,8 +3956,8 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                 className={cn(CAPSULE_BUTTON, CAPSULE_BUTTON_IDLE)}
               >
                 <Icon name="layers" className="h-3.5 w-3.5 shrink-0 text-ink-500" />
-                <span className="min-[760px]:hidden">概览</span>
-                <span className="hidden min-[760px]:inline">全局概览</span>
+                <span className="@[520px]:hidden">{t('概览', 'Fit')}</span>
+                <span className="hidden @[520px]:inline">{t('全局概览', 'Overview')}</span>
               </button>
               {sections.map((group) => {
                 const theme = SECTION_THEMES[group.section.color ?? DEFAULT_SECTION_COLOR];
@@ -3893,26 +3999,13 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                   </button>
                 );
               })}
-              <button
-                type="button"
-                onClick={createSection}
-                aria-label="在当前视口中心新建分区"
-                title="新建分区"
-                className={cn(
-                  CAPSULE_BUTTON,
-                  'border-dashed border-line-strong bg-surface/95 text-ink-500 hover:border-accent-300 hover:text-accent-700',
-                )}
-              >
-                <Icon name="plus" className="h-3 w-3" />
-                新建分区
-              </button>
             </div>
           ) : (
             <button
               type="button"
               data-board-chrome
               onClick={createSection}
-              aria-label="在当前视口中心新建分区"
+              aria-label={t('在当前视口中心新建分区', 'Create section at viewport center')}
               className={cn(
                 'pointer-events-auto',
                 CAPSULE_BUTTON,
@@ -3920,7 +4013,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               )}
             >
               <Icon name="plus" className="h-3 w-3" />
-              新建分区
+              {t('新建分区', 'New Section')}
             </button>
           )}
 
@@ -3929,12 +4022,12 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
             <button
               type="button"
               onClick={openShelf}
-              aria-label="打开卡片仓，放入卡片到白板"
-              title="放入卡片（或双击画布空白处）"
-              className="press hidden h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-ink-900 px-3 text-caption font-medium text-white shadow-card transition-colors hover:bg-ink-800 min-[760px]:inline-flex"
+              aria-label={t('打开卡片仓，放入卡片到白板', 'Open card shelf to add cards')}
+              title={t('放入卡片（或双击画布空白处）', 'Add Card (or double-click canvas)')}
+              className="press hidden h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-ink-900 px-3 text-caption font-medium text-white shadow-card transition-colors hover:bg-ink-800 @[520px]:inline-flex"
             >
               <Icon name="plus" className="h-3.5 w-3.5" />
-              <span>放入卡片</span>
+              <span>{t('放入卡片', 'Add Card')}</span>
             </button>
             {viewActionsSlot ? (
               <div className="inline-flex h-8 items-center rounded-xl border border-line bg-surface/95 px-0.5 shadow-card backdrop-blur">
@@ -3949,7 +4042,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
           <div
             data-board-chrome
             data-board-dock="true"
-            className="pointer-events-auto absolute bottom-3 left-3 z-[4] hidden items-center gap-0.5 rounded-2xl border border-line bg-surface/95 p-1 shadow-float backdrop-blur-md min-[760px]:flex @[740px]:left-1/2 @[740px]:-translate-x-1/2"
+            className="pointer-events-auto absolute bottom-3 left-3 z-[4] hidden items-center gap-0.5 rounded-2xl border border-line bg-surface/95 p-1 shadow-float backdrop-blur-md @[520px]:flex @[740px]:left-1/2 @[740px]:-translate-x-1/2"
             aria-label="白板工具栏"
           >
             <button
@@ -3968,13 +4061,13 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               )}
             >
               <Icon name="hand" className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[740px]:inline">平移</span>
+              <span className="hidden @[740px]:inline">{t('平移', 'Pan')}</span>
             </button>
             <button
               type="button"
               aria-pressed={marqueeMode && inkMode === 'off'}
-              aria-label="框选多选：开启后在空白画布拖出矩形选择卡片"
-              title="框选多选 (V · 或 Shift + 拖动，选完按 ⌘G 一键成组)"
+              aria-label={t('框选多选：开启后在空白画布拖出矩形选择卡片', 'Box select cards')}
+              title={t('框选多选 (V · 或 Shift + 拖动，选完按 ⌘G 一键成组)', 'Box Select (V or Shift+Drag)')}
               onClick={() => {
                 setInkMode('off');
                 setMarqueeMode(true);
@@ -3987,24 +4080,126 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               )}
             >
               <Icon name="target" className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[740px]:inline">框选</span>
+              <span className="hidden @[740px]:inline">{t('框选', 'Select')}</span>
             </button>
             <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
             <button
               type="button"
               onClick={createSection}
               disabled={boardLocked}
-              title={boardLocked ? '画布已锁定，解锁后可新建分区' : '在视口中心新建分区'}
+              title={boardLocked ? t('画布已锁定，解锁后可新建分区', 'Unlock board to add section') : t('在视口中心新建分区', 'New section at center')}
               className="press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium text-ink-600 transition-colors hover:bg-paper-deep hover:text-ink-900 disabled:pointer-events-none disabled:opacity-40"
             >
               <Icon name="layers" className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[740px]:inline">分区</span>
+              <span className="hidden @[740px]:inline">{t('分区', 'Section')}</span>
             </button>
             <button
               type="button"
+              disabled={boardLocked}
+              onClick={() => {
+                const centerX = Math.max(0, Math.round((canvasSize.width / 2 - camera.x) / camera.zoom - 96));
+                const centerY = Math.max(0, Math.round((canvasSize.height / 2 - camera.y) / camera.zoom - 64));
+                actions.addBoardTextNode(activeView.id, {
+                  kind: 'sticky',
+                  text: '',
+                  posX: centerX,
+                  posY: centerY,
+                  width: 204,
+                  height: 128,
+                  color: 'amber',
+                });
+              }}
+              title={t('在画布中心添加便签纸（不污染主库卡片流）', 'Add Sticky Note')}
+              className="press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium text-ink-600 transition-colors hover:bg-paper-deep hover:text-ink-900 disabled:pointer-events-none disabled:opacity-40"
+            >
+              <Icon name="cards" className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @[900px]:inline">{t('便签', 'Sticky')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={boardLocked}
+              onClick={() => {
+                const centerX = Math.max(0, Math.round((canvasSize.width / 2 - camera.x) / camera.zoom - 100));
+                const centerY = Math.max(0, Math.round((canvasSize.height / 2 - camera.y) / camera.zoom - 24));
+                actions.addBoardTextNode(activeView.id, {
+                  kind: 'text',
+                  text: t('画布标题 / 注释', 'Canvas Heading'),
+                  posX: centerX,
+                  posY: centerY,
+                  width: 220,
+                  fontSize: 'lg',
+                });
+              }}
+              title={t('在画布中心添加纯文本标注', 'Add Canvas Text')}
+              className="press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium text-ink-600 transition-colors hover:bg-paper-deep hover:text-ink-900 disabled:pointer-events-none disabled:opacity-40"
+            >
+              <Icon name="edit" className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @[900px]:inline">{t('文本', 'Text')}</span>
+            </button>
+            <div className="relative">
+              <button
+                type="button"
+                disabled={boardLocked}
+                aria-expanded={portalPickerOpen}
+                onClick={() => setPortalPickerOpen((v) => !v)}
+                title={t('插入嵌套视图传送门（Heptabase Nested Whiteboard）', 'Insert Nested View Portal')}
+                className={cn(
+                  'press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40',
+                  portalPickerOpen
+                    ? 'bg-accent-600 text-white'
+                    : 'text-ink-600 hover:bg-paper-deep hover:text-ink-900',
+                )}
+              >
+                <Icon name="arrowUpRight" className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden @[900px]:inline">{t('传送门', 'Portal')}</span>
+              </button>
+              {portalPickerOpen ? (
+                <div
+                  data-board-chrome
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute bottom-11 left-1/2 z-30 max-h-60 w-56 -translate-x-1/2 overflow-y-auto rounded-xl border border-line-strong bg-surface/98 p-1.5 shadow-float backdrop-blur"
+                >
+                  <p className="px-2 py-1 text-[10.5px] font-semibold text-ink-400">
+                    {t('选择要嵌套的视图', 'Embed View Portal')}
+                  </p>
+                  {state.db.views
+                    .filter((v) => v.id !== activeView.id)
+                    .map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => {
+                          const centerX = Math.max(0, Math.round((canvasSize.width / 2 - camera.x) / camera.zoom - 116));
+                          const centerY = Math.max(0, Math.round((canvasSize.height / 2 - camera.y) / camera.zoom - 48));
+                          actions.addBoardTextNode(activeView.id, {
+                            kind: 'portal',
+                            text: v.title,
+                            targetViewId: v.id,
+                            posX: centerX,
+                            posY: centerY,
+                            width: 232,
+                          });
+                          setPortalPickerOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink-800 hover:bg-paper-deep"
+                      >
+                        <ViewIcon viewType={v.viewType} className="h-3.5 w-3.5 shrink-0 text-accent-600" />
+                        <span className="min-w-0 flex-1 truncate">{v.title}</span>
+                      </button>
+                    ))}
+                  {state.db.views.filter((v) => v.id !== activeView.id).length === 0 ? (
+                    <p className="px-2 py-3 text-center text-[11px] text-ink-400">
+                      {t('暂无其它视图可嵌套', 'No other views yet')}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
               aria-pressed={inkMode !== 'off'}
-              aria-label="自由手写画笔：在白板画布上直接手绘标注"
-              title="自由手写标注（Esc 退出）"
+              aria-label={t('自由手写画笔：在白板画布上直接手绘标注', 'Freehand ink pen')}
+              title={t('自由手写标注（Esc 退出）', 'Freehand Ink (Esc to exit)')}
               onClick={() => {
                 setMarqueeMode(false);
                 setInkMode((prev) => (prev === 'off' ? 'pen' : 'off'));
@@ -4017,14 +4212,14 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               )}
             >
               <Icon name="pen" className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[740px]:inline">画笔</span>
+              <span className="hidden @[740px]:inline">{t('画笔', 'Ink')}</span>
             </button>
             <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
             <button
               type="button"
               aria-pressed={boardLocked}
-              aria-label={boardLocked ? '解锁白板布局' : '锁定白板布局（防误拖）'}
-              title={boardLocked ? '点击解锁白板布局 (L)' : '锁定白板布局，防止误拖卡片与分区 (L)'}
+              aria-label={boardLocked ? t('解锁白板布局', 'Unlock board') : t('锁定白板布局（防误拖）', 'Lock board layout')}
+              title={boardLocked ? t('点击解锁白板布局 (L)', 'Unlock board (L)') : t('锁定白板布局，防止误拖卡片与分区 (L)', 'Lock board layout (L)')}
               onClick={() => actions.setBoardLocked(activeView.id, !boardLocked)}
               className={cn(
                 'press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 @[740px]:px-2.5 text-[12px] font-medium transition-colors',
@@ -4034,10 +4229,114 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
               )}
             >
               <Icon name={boardLocked ? 'lock' : 'unlock'} className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[740px]:inline">{boardLocked ? '已锁定' : '锁定'}</span>
+              <span className="hidden @[740px]:inline">{boardLocked ? t('已锁定', 'Locked') : t('锁定', 'Lock')}</span>
             </button>
           </div>
         ) : null}
+
+        {/* Heptabase Pro：多选对齐 / 等距分布 / 批量改色浮动栏（选中 ≥ 2 张白板卡片时出现） */}
+        {(() => {
+          if (boardLocked || state.ui.selectedCardIds.length < 2) return null;
+          const selectedSet = new Set(state.ui.selectedCardIds);
+          const selectedBoardItemIds = boardItems
+            .filter((entry) => selectedSet.has(entry.card.id))
+            .map((entry) => entry.item.id);
+          if (selectedBoardItemIds.length < 2) return null;
+          return (
+            <div
+              data-board-chrome
+              data-board-align-toolbar
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="pointer-events-auto absolute bottom-16 left-1/2 z-[5] flex -translate-x-1/2 animate-pop-in flex-wrap items-center gap-0.5 rounded-2xl border border-line-strong bg-surface/96 px-2 py-1 shadow-float backdrop-blur-md"
+            >
+              <span className="px-1.5 text-[11px] font-semibold text-ink-500">
+                已选 {selectedBoardItemIds.length} 张
+              </span>
+              <span className="mx-0.5 h-4 w-px bg-line" />
+              {(
+                [
+                  { id: 'left', label: '左对齐' },
+                  { id: 'center', label: '水平居中' },
+                  { id: 'right', label: '右对齐' },
+                  { id: 'top', label: '顶对齐' },
+                  { id: 'middle', label: '垂直居中' },
+                  { id: 'bottom', label: '底对齐' },
+                ] as const
+              ).map((btn) => (
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={() =>
+                    actions.alignBoardItems(activeView.id, selectedBoardItemIds, btn.id, cardHeightsRef.current)
+                  }
+                  className="press rounded-lg px-1.5 py-1 text-[11px] font-medium text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  {btn.label}
+                </button>
+              ))}
+              {selectedBoardItemIds.length >= 3 ? (
+                <>
+                  <span className="mx-0.5 h-4 w-px bg-line" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      actions.alignBoardItems(
+                        activeView.id,
+                        selectedBoardItemIds,
+                        'distribute-h',
+                        cardHeightsRef.current,
+                      )
+                    }
+                    className="press rounded-lg px-1.5 py-1 text-[11px] font-medium text-accent-700 hover:bg-accent-50"
+                  >
+                    水平均分
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      actions.alignBoardItems(
+                        activeView.id,
+                        selectedBoardItemIds,
+                        'distribute-v',
+                        cardHeightsRef.current,
+                      )
+                    }
+                    className="press rounded-lg px-1.5 py-1 text-[11px] font-medium text-accent-700 hover:bg-accent-50"
+                  >
+                    垂直均分
+                  </button>
+                </>
+              ) : null}
+              <span className="mx-0.5 h-4 w-px bg-line" />
+              <button
+                type="button"
+                onClick={() =>
+                  actions.tidyBoardItems(activeView.id, selectedBoardItemIds, 'grid', cardHeightsRef.current)
+                }
+                className="press rounded-lg px-1.5 py-1 text-[11px] font-medium text-ink-700 hover:bg-paper-deep"
+              >
+                网格整理
+              </button>
+              <span className="mx-0.5 h-4 w-px bg-line" />
+              <div className="flex items-center gap-1 px-1">
+                {SECTION_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    title={`批量设为${SECTION_COLOR_LABELS[c]}色卡`}
+                    onClick={() => {
+                      for (const itemId of selectedBoardItemIds) {
+                        actions.setBoardCardColor(itemId, c);
+                      }
+                    }}
+                    className={cn('h-3.5 w-3.5 rounded-full transition-transform hover:scale-115', SECTION_THEMES[c].swatch)}
+                  />
+                ))}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Heptabase 风格：选中分区时在分区顶边上方浮现轻快捷栏（一键改色 / 整齐排列 / 重命名 / 加卡 / 解组） */}
         {selectedSectionGroup && selectedSectionToolbarPos && !menuSection ? (
@@ -4080,80 +4379,6 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                 <span>整齐排列</span>
               </button>
             ) : null}
-            {!boardLocked && selectedSectionGroup.depth + 1 < SECTION_MAX_DEPTH ? (
-              <button
-                type="button"
-                onClick={() =>
-                  createSectionAt(
-                    selectedSectionGroup.bounds.x + SECTION_PADDING + 12,
-                    selectedSectionGroup.bounds.y + SECTION_HEADER_HEIGHT + SECTION_PADDING + 8,
-                    selectedSectionGroup.section.id,
-                  )
-                }
-                title={`在此分区内新建嵌套子分区（支持最多 ${SECTION_MAX_DEPTH} 层）`}
-                className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
-              >
-                <Icon name="layers" className="h-3 w-3 shrink-0" />
-                <span>子分区</span>
-              </button>
-            ) : null}
-            {!boardLocked && !selectedSectionGroup.section.locked && selectedSectionGroup.depth > 0 ? (
-              <button
-                type="button"
-                onClick={() => actions.setBoardSectionParent(selectedSectionGroup.section.id, null)}
-                title="移出父分区，变为顶层分区"
-                className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
-              >
-                <Icon name="arrowUpRight" className="h-3 w-3 shrink-0" />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() =>
-                actions.setBoardSectionCollapsed(
-                  selectedSectionGroup.section.id,
-                  !selectedSectionGroup.section.collapsed,
-                )
-              }
-              title={selectedSectionGroup.section.collapsed ? '展开此分区' : '折叠为紧凑标题条'}
-              className="press inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
-            >
-              <Icon
-                name={selectedSectionGroup.section.collapsed ? 'chevronRight' : 'chevronDown'}
-                className="h-3 w-3 shrink-0"
-              />
-              <span>{selectedSectionGroup.section.collapsed ? '展开' : '折叠'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                actions.setBoardSectionLocked(
-                  selectedSectionGroup.section.id,
-                  !selectedSectionGroup.section.locked,
-                )
-              }
-              title={
-                selectedSectionGroup.section.locked
-                  ? '解锁分区位置与尺寸 (⌘⇧L)'
-                  : '锁定分区位置与尺寸 (⌘⇧L)'
-              }
-              className={cn(
-                'press inline-flex h-6 items-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium',
-                selectedSectionGroup.section.locked
-                  ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                  : 'text-ink-600 hover:bg-paper-deep hover:text-ink-950',
-              )}
-            >
-              <Icon name={selectedSectionGroup.section.locked ? 'lock' : 'unlock'} className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => startSectionRename(selectedSectionGroup.section)}
-              title="重命名分区"
-              className="press inline-flex h-6 items-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
-            >
-              <Icon name="edit" className="h-3 w-3" />
-            </button>
             {!boardLocked ? (
               <button
                 type="button"
@@ -4169,20 +4394,25 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                 <Icon name="plus" className="h-3 w-3" />
               </button>
             ) : null}
-            {!boardLocked && !selectedSectionGroup.section.locked ? (
-              <button
-                type="button"
-                onClick={() => {
-                  actions.deleteBoardSection(selectedSectionGroup.section.id);
-                  setActiveSectionId(null);
-                  if (focusedSectionId === selectedSectionGroup.section.id) setFocusedSectionId(null);
-                }}
-                title="解组（删除分区框，保留卡片）"
-                className="press inline-flex h-6 items-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium text-rose-600 hover:bg-rose-50"
-              >
-                <Icon name="trash" className="h-3 w-3" />
-              </button>
-            ) : null}
+            <button
+              type="button"
+              onClick={() =>
+                setMenuSectionId((previous) =>
+                  previous === selectedSectionGroup.section.id ? null : selectedSectionGroup.section.id,
+                )
+              }
+              title="更多分区操作（重命名 / 折叠 / 锁定 / 子分区 / 移出 / 删除）"
+              aria-label="更多分区操作"
+              aria-expanded={menuSectionId === selectedSectionGroup.section.id}
+              className={cn(
+                'press grid h-6 w-6 place-items-center rounded-lg transition-colors',
+                menuSectionId === selectedSectionGroup.section.id
+                  ? 'bg-accent-50 text-accent-700'
+                  : 'text-ink-600 hover:bg-paper-deep hover:text-ink-950',
+              )}
+            >
+              <Icon name="more" className="h-3.5 w-3.5" />
+            </button>
           </div>
         ) : null}
 
@@ -4217,6 +4447,28 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                 </button>
               );
             })}
+            <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+            <div className="flex shrink-0 items-center gap-1 px-0.5" title="卡片色标">
+              {SECTION_COLORS.map((color) => {
+                const current = selectedCardEntry.item.cardColor === color;
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={`卡片色标：${SECTION_COLOR_LABELS[color]}`}
+                    title={`${SECTION_COLOR_LABELS[color]}色卡标（再点清除）`}
+                    onClick={() =>
+                      actions.setBoardCardColor(selectedCardEntry.item.id, current ? null : color)
+                    }
+                    className={cn(
+                      'press h-3.5 w-3.5 rounded-full transition-transform hover:scale-115',
+                      SECTION_THEMES[color].swatch,
+                      current && 'ring-2 ring-ink-900/75 ring-offset-1',
+                    )}
+                  />
+                );
+              })}
+            </div>
             <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
             <button
               type="button"
@@ -4277,29 +4529,74 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
           </div>
         ) : null}
 
-        {/* 缩放控件：− / 百分比 / + / 适配全图（按容器宽度切换，避免窄屏/缩放下与右侧按钮相撞） */}
+        {/* Heptabase Pro：右下角交互小地图（桌面容器 ≥520px） */}
+        {minimapOpen && canvasSize.width >= 520 ? (
+          <div
+            data-board-chrome
+            className="pointer-events-auto absolute bottom-12 right-2 z-[4] hidden @[520px]:block"
+          >
+            <BoardMinimap
+              sections={sections.map((g) => ({
+                id: g.section.id,
+                bounds: g.bounds,
+                color: g.section.color,
+              }))}
+              cards={boardItems
+                .filter((e) => !hiddenBoardCardItemIds.has(e.item.id))
+                .map((e) => {
+                  const pos = displayPosition(e.item);
+                  return {
+                    id: e.item.id,
+                    x: pos.x,
+                    y: pos.y,
+                    width: widthOf(e.item),
+                    height: heightOf(e.item.id),
+                    color: e.item.cardColor,
+                    selected:
+                      state.ui.activeBoardItemId === e.item.id ||
+                      state.ui.selectedCardIds.includes(e.card.id),
+                  };
+                })}
+              textNodes={activeView.config?.boardTextNodes ?? []}
+              camera={camera}
+              viewport={canvasSize}
+              onNavigate={(nextX, nextY) => {
+                cancelCameraAnimation();
+                setCamera((prev) => ({ ...prev, x: nextX, y: nextY }));
+              }}
+            />
+          </div>
+        ) : null}
+
+        {/* 缩放控件：− / 百分比 / + / 适配全图 / 小地图（按容器宽度切换，避免窄屏/缩放下与右侧按钮相撞） */}
         <div
           data-board-chrome
-          className="pointer-events-auto absolute bottom-2 left-2 z-[4] flex items-center gap-0.5 rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur @[480px]:left-auto @[480px]:right-2"
-          aria-label="画布缩放"
+          className="pointer-events-auto absolute bottom-2 left-2 z-[4] flex items-center gap-0.5 rounded-xl border border-line bg-surface/95 p-0.5 shadow-card backdrop-blur @[520px]:left-auto @[520px]:right-2"
+          aria-label={t('画布缩放', 'Canvas Zoom')}
         >
           <button
             type="button"
-            aria-label="缩小画布"
-            title="缩小"
+            aria-label={t('缩小画布', 'Zoom out')}
+            title={t('缩小', 'Zoom out')}
             disabled={camera.zoom <= MIN_ZOOM}
             onClick={() => zoomBy(-ZOOM_STEP)}
             className={ZOOM_BUTTON}
           >
             −
           </button>
-          <span className="min-w-[3rem] text-center font-mono text-micro tabular-nums text-ink-500">
-            {zoomPercent}%
-          </span>
           <button
             type="button"
-            aria-label="放大画布"
-            title="放大"
+            onClick={resetZoom100}
+            aria-label={t('重置缩放至 100%', 'Reset zoom to 100%')}
+            title={t('重置缩放至 100%', 'Reset zoom to 100%')}
+            className="press min-w-[3rem] rounded-lg px-1 py-0.5 text-center font-mono text-micro tabular-nums text-ink-500 hover:bg-paper-deep hover:text-ink-900"
+          >
+            {zoomPercent}%
+          </button>
+          <button
+            type="button"
+            aria-label={t('放大画布', 'Zoom in')}
+            title={t('放大', 'Zoom in')}
             disabled={camera.zoom >= MAX_ZOOM}
             onClick={() => zoomBy(ZOOM_STEP)}
             className={ZOOM_BUTTON}
@@ -4309,12 +4606,26 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
           <span className="mx-0.5 h-5 w-px bg-line" aria-hidden="true" />
           <button
             type="button"
-            aria-label="重置并适配全图"
-            title="重置 / 适配全图"
+            aria-label={t('重置并适配全图', 'Reset & Fit Overview')}
+            title={t('重置 / 适配全图', 'Reset / Fit Overview')}
             onClick={showOverview}
             className={ZOOM_BUTTON}
           >
             <Icon name="expand" className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-pressed={minimapOpen}
+            aria-label={t('显示或隐藏画布小地图', 'Toggle Minimap')}
+            title={minimapOpen ? t('隐藏小地图', 'Hide Minimap') : t('显示小地图', 'Show Minimap')}
+            onClick={() => setMinimapOpen((v) => !v)}
+            className={cn(
+              ZOOM_BUTTON,
+              'hidden @[520px]:grid',
+              minimapOpen && 'bg-accent-50 text-accent-700',
+            )}
+          >
+            <Icon name="board" className="h-3.5 w-3.5" />
           </button>
         </div>
 
@@ -4330,7 +4641,7 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
             主动作在拇指能到的高度，而不是画布右上角。 */}
         <div
           data-board-chrome
-          className="pointer-events-none absolute bottom-2 right-2 z-[4] flex flex-col items-end gap-2 @[480px]:hidden"
+          className="pointer-events-none absolute bottom-2 right-2 z-[4] flex flex-col items-end gap-2 @[520px]:hidden"
         >
           <button
             type="button"
@@ -4469,6 +4780,20 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                 新建嵌套子分区
               </button>
             ) : null}
+            {!boardLocked && !menuSection.section.locked && menuSection.depth > 0 ? (
+              <button
+                type="button"
+                role="menuitem"
+                className={SECTION_MENU_ITEM}
+                onClick={() => {
+                  actions.setBoardSectionParent(menuSection.section.id, null);
+                  setMenuSectionId(null);
+                }}
+              >
+                <Icon name="arrowUpRight" className="h-3.5 w-3.5 opacity-70" />
+                移出父分区
+              </button>
+            ) : null}
             <div className="my-1 h-px bg-line-soft" />
             <button
               type="button"
@@ -4555,6 +4880,45 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
                     <span className="flex-1">在此新建分区</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={SECTION_MENU_ITEM}
+                  onClick={() => {
+                    actions.addBoardTextNode(activeView.id, {
+                      kind: 'sticky',
+                      text: '',
+                      posX: canvasMenu.worldX,
+                      posY: canvasMenu.worldY,
+                      width: 204,
+                      height: 128,
+                      color: 'amber',
+                    });
+                    setCanvasMenu(null);
+                  }}
+                >
+                  <Icon name="cards" className="h-3.5 w-3.5 opacity-70" />
+                  <span className="flex-1">在此添加便签纸</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={SECTION_MENU_ITEM}
+                  onClick={() => {
+                    actions.addBoardTextNode(activeView.id, {
+                      kind: 'text',
+                      text: '画布标题 / 注释',
+                      posX: canvasMenu.worldX,
+                      posY: canvasMenu.worldY,
+                      width: 220,
+                      fontSize: 'lg',
+                    });
+                    setCanvasMenu(null);
+                  }}
+                >
+                  <Icon name="edit" className="h-3.5 w-3.5 opacity-70" />
+                  <span className="flex-1">在此添加文本标注</span>
+                </button>
                 <div className="my-1 h-px bg-line-soft" />
               </>
             ) : null}
@@ -4587,18 +4951,19 @@ export function BoardView({ activeView, viewActionsSlot }: BoardViewProps) {
           </div>
         ) : null}
 
-        {/* 关系词编辑浮层：定位在连线中点附近，Enter 保存 / Esc 取消 / 可删除连线 */}
+        {/* 关系词编辑浮层：定位在连线中点附近，Enter 保存 / Esc 取消 / 样式配色箭头 / 删除连线 */}
         {editingEdge && editingGeometry ? (
           <EdgeLabelEditor
             key={editingEdge.id}
             edge={editingEdge}
             left={clamp(
               editingGeometry.mid.x,
-              EDGE_EDITOR_WIDTH / 2 + 8,
-              Math.max(EDGE_EDITOR_WIDTH / 2 + 8, canvasSize.width - EDGE_EDITOR_WIDTH / 2 - 8),
+              EDGE_EDITOR_WIDTH / 2 + 24,
+              Math.max(EDGE_EDITOR_WIDTH / 2 + 24, canvasSize.width - EDGE_EDITOR_WIDTH / 2 - 24),
             )}
-            top={clamp(editingGeometry.mid.y, 76, Math.max(76, canvasSize.height - 76))}
+            top={clamp(editingGeometry.mid.y, 110, Math.max(110, canvasSize.height - 110))}
             onSubmit={(value) => actions.updateEdgeLabel(activeView.id, editingEdge.id, value)}
+            onUpdateStyle={(patch) => actions.updateBoardEdgeStyle(activeView.id, editingEdge.id, patch)}
             onReverse={() => actions.reverseBoardEdge(activeView.id, editingEdge.id)}
             onCancel={actions.closeEdgeLabelEdit}
             onDelete={() => actions.removeBoardEdge(activeView.id, editingEdge.id)}
@@ -4618,16 +4983,30 @@ interface EdgeLabelEditorProps {
   left: number;
   top: number;
   onSubmit: (value: string) => void;
+  onUpdateStyle: (patch: {
+    style?: BoardEdgeStyle;
+    dashed?: boolean;
+    arrow?: BoardEdgeArrow;
+    color?: SectionColor | null;
+  }) => void;
   onReverse: () => void;
   onCancel: () => void;
   onDelete: () => void;
 }
 
 /**
- * 连线关系词浮层：屏幕坐标定位（不随缩放变小），打开即聚焦输入框。
- * Enter = 保存（空串 = 清除关系词），Esc = 取消；支持一键反转箭头方向与删除连线。
+ * 连线关系词与样式浮层：支持曲线/直线/折线、实线/虚线、单向/双向/无箭头、5 色配色与关系词。
  */
-function EdgeLabelEditor({ edge, left, top, onSubmit, onReverse, onCancel, onDelete }: EdgeLabelEditorProps) {
+function EdgeLabelEditor({
+  edge,
+  left,
+  top,
+  onSubmit,
+  onUpdateStyle,
+  onReverse,
+  onCancel,
+  onDelete,
+}: EdgeLabelEditorProps) {
   const [value, setValue] = useState(edge.label ?? '');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -4638,12 +5017,15 @@ function EdgeLabelEditor({ edge, left, top, onSubmit, onReverse, onCancel, onDel
     input.select();
   }, []);
 
+  const currentStyle: BoardEdgeStyle = edge.style ?? 'curve';
+  const currentArrow: BoardEdgeArrow = edge.arrow ?? 'end';
+
   return (
     <div
       data-board-chrome
       data-board-edge-editor
-      className="pointer-events-auto absolute z-[5] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-line-strong bg-surface/95 p-2 shadow-float backdrop-blur"
-      style={{ left, top, width: EDGE_EDITOR_WIDTH + 34 }}
+      className="pointer-events-auto absolute z-[5] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-line-strong bg-surface/96 p-2.5 shadow-float backdrop-blur"
+      style={{ left, top, width: EDGE_EDITOR_WIDTH + 60 }}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
@@ -4688,12 +5070,89 @@ function EdgeLabelEditor({ edge, left, top, onSubmit, onReverse, onCancel, onDel
           <Icon name="trash" className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="mt-1 flex items-center justify-between px-1">
-        <span className="text-micro text-ink-400">Enter 保存 · Esc 取消</span>
+
+      {/* 线型 / 虚线 / 箭头 / 颜色 */}
+      <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-line-soft pt-2">
+        {(
+          [
+            { id: 'curve', label: '曲线' },
+            { id: 'straight', label: '直线' },
+            { id: 'elbow', label: '折线' },
+          ] as const
+        ).map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => onUpdateStyle({ style: s.id })}
+            className={cn(
+              'press rounded-md px-1.5 py-0.5 text-[11px] font-medium',
+              currentStyle === s.id
+                ? 'bg-ink-900 text-white'
+                : 'bg-paper text-ink-600 hover:bg-paper-deep',
+            )}
+          >
+            {s.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={() => onUpdateStyle({ dashed: !edge.dashed })}
+          className={cn(
+            'press rounded-md px-1.5 py-0.5 text-[11px] font-medium',
+            edge.dashed
+              ? 'bg-accent-600 text-white'
+              : 'bg-paper text-ink-600 hover:bg-paper-deep',
+          )}
+        >
+          虚线
+        </button>
+        <span className="mx-0.5 h-3.5 w-px bg-line" />
+        {(
+          [
+            { id: 'end', label: '→' },
+            { id: 'both', label: '↔' },
+            { id: 'none', label: '—' },
+          ] as const
+        ).map((a) => (
+          <button
+            key={a.id}
+            type="button"
+            onClick={() => onUpdateStyle({ arrow: a.id })}
+            className={cn(
+              'press rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium',
+              currentArrow === a.id
+                ? 'bg-ink-900 text-white'
+                : 'bg-paper text-ink-600 hover:bg-paper-deep',
+            )}
+          >
+            {a.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-1.5 flex items-center justify-between px-0.5">
+        <div className="flex items-center gap-1.5">
+          {SECTION_COLORS.map((c) => {
+            const active = edge.color === c;
+            return (
+              <button
+                key={c}
+                type="button"
+                title={`${SECTION_COLOR_LABELS[c]}色连线（再点恢复默认）`}
+                onClick={() => onUpdateStyle({ color: active ? null : c })}
+                className={cn(
+                  'h-4 w-4 rounded-full transition-transform hover:scale-110',
+                  SECTION_THEMES[c].swatch,
+                  active && 'ring-2 ring-ink-900/75 ring-offset-1',
+                )}
+              />
+            );
+          })}
+        </div>
         <button
           type="button"
           onClick={() => onSubmit(value)}
-          className="press rounded-md px-1.5 py-0.5 text-micro font-semibold text-accent-700 hover:bg-accent-50"
+          className="press rounded-md px-2 py-0.5 text-micro font-semibold text-accent-700 hover:bg-accent-50"
         >
           保存
         </button>

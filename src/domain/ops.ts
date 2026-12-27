@@ -29,6 +29,7 @@ import {
   extractPartialDoc,
   findBlockById,
   getHeadingSectionRange,
+  linkUnlinkedMentionInDoc,
   listTableBlocks,
   normalizeRichDoc,
   normalizeTagName,
@@ -45,6 +46,9 @@ import {
   BOARD_CARD_DEFAULT_WIDTH,
   BOARD_CARD_MAX_WIDTH,
   BOARD_CARD_MIN_WIDTH,
+  BOARD_EDGE_ARROWS,
+  BOARD_EDGE_STYLES,
+  CARD_PROPERTY_TYPES,
   DEFAULT_KANBAN_COLUMNS,
   DEFAULT_SECTION_COLOR,
   DEFAULT_SECTION_HEIGHT,
@@ -88,8 +92,13 @@ import {
   type AuthorType,
   type BoardAnchor,
   type BoardEdge,
+  type BoardEdgeArrow,
+  type BoardEdgeStyle,
+  type BoardTextNode,
   type Card,
   type CardBinding,
+  type CardPropertyDef,
+  type CardPropertyValue,
   type CrystalDb,
   type DisplayMode,
   type InteractiveCard,
@@ -97,8 +106,11 @@ import {
   type KanbanColumnMeta,
   type Library,
   type LibraryFolder,
+  type MindmapBoundary,
   type MindmapLayoutMode,
+  type MindmapRelation,
   type MindmapStyleConfig,
+  type MindmapSummary,
   type NodeColor,
   type NodeFontSize,
   type NodeMarker,
@@ -1480,7 +1492,15 @@ export function updateBoardEdge(
   db: CrystalDb,
   viewId: string,
   edgeId: string,
-  patch: { label?: string | null; fromAnchor?: BoardAnchor; toAnchor?: BoardAnchor },
+  patch: {
+    label?: string | null;
+    fromAnchor?: BoardAnchor;
+    toAnchor?: BoardAnchor;
+    style?: BoardEdgeStyle;
+    dashed?: boolean;
+    arrow?: BoardEdgeArrow;
+    color?: SectionColor | null;
+  },
 ): CrystalDb {
   const view = db.views.find((item) => item.id === viewId);
   if (!view || view.viewType !== 'board') return db;
@@ -1495,18 +1515,63 @@ export function updateBoardEdge(
       const label = normalizeEdgeLabel(patch.label);
       if (label !== current.label) {
         if (label === undefined) {
-          const { label: _dropped, ...rest } = current;
+          const { label: _dropped, ...rest } = next;
           next = rest;
         } else {
           next = { ...next, label };
         }
       }
     }
-    if (patch.fromAnchor !== undefined && isBoardAnchor(patch.fromAnchor) && patch.fromAnchor !== current.fromAnchor) {
+    if (patch.fromAnchor !== undefined && isBoardAnchor(patch.fromAnchor) && patch.fromAnchor !== next.fromAnchor) {
       next = { ...next, fromAnchor: patch.fromAnchor };
     }
-    if (patch.toAnchor !== undefined && isBoardAnchor(patch.toAnchor) && patch.toAnchor !== current.toAnchor) {
+    if (patch.toAnchor !== undefined && isBoardAnchor(patch.toAnchor) && patch.toAnchor !== next.toAnchor) {
       next = { ...next, toAnchor: patch.toAnchor };
+    }
+    if (patch.style !== undefined && (BOARD_EDGE_STYLES as readonly string[]).includes(patch.style)) {
+      const normalized = patch.style === 'curve' ? undefined : patch.style;
+      if (normalized !== next.style) {
+        if (normalized === undefined) {
+          const { style: _s, ...rest } = next;
+          next = rest;
+        } else {
+          next = { ...next, style: normalized };
+        }
+      }
+    }
+    if (patch.dashed !== undefined) {
+      const nextDashed = patch.dashed === true ? true : undefined;
+      if (nextDashed !== next.dashed) {
+        if (nextDashed === undefined) {
+          const { dashed: _d, ...rest } = next;
+          next = rest;
+        } else {
+          next = { ...next, dashed: true };
+        }
+      }
+    }
+    if (patch.arrow !== undefined && (BOARD_EDGE_ARROWS as readonly string[]).includes(patch.arrow)) {
+      const normalized = patch.arrow === 'end' ? undefined : patch.arrow;
+      if (normalized !== next.arrow) {
+        if (normalized === undefined) {
+          const { arrow: _a, ...rest } = next;
+          next = rest;
+        } else {
+          next = { ...next, arrow: normalized };
+        }
+      }
+    }
+    if ('color' in patch) {
+      const nextColor =
+        patch.color && SECTION_COLORS.includes(patch.color) ? patch.color : undefined;
+      if (nextColor !== next.color) {
+        if (nextColor === undefined) {
+          const { color: _c, ...rest } = next;
+          next = rest;
+        } else {
+          next = { ...next, color: nextColor };
+        }
+      }
     }
     if (next === current) return null;
     const nextEdges = [...edges];
@@ -1542,6 +1607,10 @@ export function reverseBoardEdge(db: CrystalDb, viewId: string, edgeId: string):
       ...(current.toAnchor ? { fromAnchor: current.toAnchor } : {}),
       ...(current.fromAnchor ? { toAnchor: current.fromAnchor } : {}),
       ...(current.label ? { label: current.label } : {}),
+      ...(current.style ? { style: current.style } : {}),
+      ...(current.dashed ? { dashed: true } : {}),
+      ...(current.arrow ? { arrow: current.arrow } : {}),
+      ...(current.color ? { color: current.color } : {}),
     };
     const nextEdges = [...edges];
     nextEdges[index] = reversed;
@@ -2487,7 +2556,7 @@ export function tidyBoardSection(
 export function updateBoardCardItem(
   db: CrystalDb,
   itemId: string,
-  patch: { displayMode?: DisplayMode; width?: number | null; locked?: boolean },
+  patch: { displayMode?: DisplayMode; width?: number | null; locked?: boolean; cardColor?: SectionColor | null },
 ): CrystalDb {
   const target = db.viewItems.find((entry) => entry.id === itemId);
   if (!target || !isViewCardItem(target)) return db;
@@ -2525,6 +2594,18 @@ export function updateBoardCardItem(
         } else {
           const { locked: _unlocked, ...rest } = next;
           next = rest;
+        }
+      }
+    }
+    if ('cardColor' in patch) {
+      const nextColor =
+        patch.cardColor && SECTION_COLORS.includes(patch.cardColor) ? patch.cardColor : undefined;
+      if (nextColor !== next.cardColor) {
+        if (nextColor === undefined) {
+          const { cardColor: _cc, ...rest } = next;
+          next = rest;
+        } else {
+          next = { ...next, cardColor: nextColor };
         }
       }
     }
@@ -3043,6 +3124,7 @@ export function createPdfExcerptCard(
     viewId: string;
     page: number;
     anchorRect?: PdfAnchorRect;
+    highlightColor?: 'amber' | 'jade' | 'accent' | 'rose';
     doc: RichDoc;
   },
 ): { db: CrystalDb; card: NoteCard; item: ViewCardItem } | null {
@@ -3061,6 +3143,14 @@ export function createPdfExcerptCard(
     anchorRect: input.anchorRect,
   });
   if (!mounted.item) return null;
+  if (input.highlightColor) {
+    const nextItem: ViewCardItem = { ...mounted.item, highlightColor: input.highlightColor };
+    const nextDb = withViewItems(
+      mounted.db,
+      mounted.db.viewItems.map((it) => (it.id === nextItem.id ? nextItem : it)),
+    );
+    return { db: nextDb, card, item: nextItem };
+  }
   return { db: mounted.db, card, item: mounted.item };
 }
 
@@ -3936,15 +4026,100 @@ function collectNodeSubtree(nodes: readonly ViewNodeItem[], rootId: string): Set
  * 3. 子树里的 card item 一并移出视图（卡片保留在主库，由 UI Toast 说明）；
  * 4. 根节点不可删（删整张导图请用 deleteView）。
  */
-export function deleteViewNode(db: CrystalDb, itemId: string): CrystalDb {
+export function deleteViewNode(
+  db: CrystalDb,
+  itemId: string,
+  mode: 'legacy' | 'subtree' | 'promote-keep' = 'legacy',
+): CrystalDb {
   const node = db.viewItems.find((item) => item.id === itemId);
   if (!node || !isViewNodeItem(node)) return db;
-  if (node.parentItemId === null) return db;
+  // 中心根不可删，但自由主题根（isFloating）可删整个自由子树
+  if (node.parentItemId === null && !node.isFloating) return db;
 
   const nodes = viewNodes(db, node.viewId);
   const subtreeIds = collectNodeSubtree(nodes, node.id);
   const parentId = node.parentItemId;
+  const effectiveMode = node.isFloating ? 'subtree' : mode;
 
+  const pruneMindmapExtras = (targetDb: CrystalDb, removedIds: ReadonlySet<string>): CrystalDb => {
+    const view = targetDb.views.find((v) => v.id === node.viewId);
+    if (!view || !view.config) return targetDb;
+    const cfg = view.config;
+    const nextRels = cfg.mindmapRelations?.filter(
+      (r) => !removedIds.has(r.fromNodeId) && !removedIds.has(r.toNodeId),
+    );
+    const nextSums = cfg.mindmapSummaries
+      ?.filter((s) => !removedIds.has(s.parentNodeId))
+      .map((s) => ({ ...s, nodeIds: s.nodeIds.filter((nid) => !removedIds.has(nid)) }))
+      .filter((s) => s.nodeIds.length > 0);
+    const nextBounds = cfg.mindmapBoundaries
+      ?.map((b) => ({ ...b, nodeIds: b.nodeIds.filter((nid) => !removedIds.has(nid)) }))
+      .filter((b) => b.nodeIds.length > 0);
+    const changed =
+      (cfg.mindmapRelations?.length ?? 0) !== (nextRels?.length ?? 0) ||
+      JSON.stringify(cfg.mindmapSummaries ?? []) !== JSON.stringify(nextSums ?? []) ||
+      JSON.stringify(cfg.mindmapBoundaries ?? []) !== JSON.stringify(nextBounds ?? []);
+    if (!changed) return targetDb;
+    const nextConfig: ViewConfig = { ...cfg };
+    if (nextRels && nextRels.length > 0) nextConfig.mindmapRelations = nextRels;
+    else delete nextConfig.mindmapRelations;
+    if (nextSums && nextSums.length > 0) nextConfig.mindmapSummaries = nextSums;
+    else delete nextConfig.mindmapSummaries;
+    if (nextBounds && nextBounds.length > 0) nextConfig.mindmapBoundaries = nextBounds;
+    else delete nextConfig.mindmapBoundaries;
+    return withViews(
+      targetDb,
+      targetDb.views.map((v) => (v.id === view.id ? { ...v, config: nextConfig, updatedAt: now() } : v)),
+    );
+  };
+
+  if (effectiveMode === 'subtree') {
+    const nextItems = db.viewItems.filter((item) => {
+      if (isViewNodeItem(item)) return !subtreeIds.has(item.id);
+      return !(item.parentItemId && subtreeIds.has(item.parentItemId));
+    });
+    const prefs: Prefs = { ...db.prefs };
+    if (prefs.selectedNodeId && subtreeIds.has(prefs.selectedNodeId)) prefs.selectedNodeId = parentId;
+    return pruneMindmapExtras({ ...db, viewItems: nextItems, prefs }, subtreeIds);
+  }
+
+  if (effectiveMode === 'promote-keep') {
+    const directChildren = sortByOrder(nodes.filter((child) => child.parentItemId === node.id));
+    const originalSiblings = sortByOrder(nodes.filter((sibling) => sibling.parentItemId === parentId));
+    const deletedIndex = Math.max(
+      0,
+      originalSiblings.findIndex((sibling) => sibling.id === node.id),
+    );
+    const remainingItems = db.viewItems.filter((item) => {
+      if (item.id === node.id) return false;
+      if (isViewCardItem(item) && item.parentItemId === node.id) return false;
+      return true;
+    });
+    const remainingSiblings = sortByOrder(
+      remainingItems.filter(
+        (item): item is ViewNodeItem =>
+          isViewNodeItem(item) && item.viewId === node.viewId && item.parentItemId === parentId,
+      ),
+    );
+    const desiredOrder: ViewNodeItem[] = [...remainingSiblings];
+    desiredOrder.splice(Math.min(deletedIndex, desiredOrder.length), 0, ...directChildren);
+    const sequences = orderSequence(desiredOrder.length);
+    const keyed = new Map(desiredOrder.map((item, index) => [item.id, sequences[index]]));
+    const directChildIds = new Set(directChildren.map((c) => c.id));
+    const nextItems = remainingItems.map((item) => {
+      if (!isViewNodeItem(item)) return item;
+      if (directChildIds.has(item.id)) {
+        return { ...item, parentItemId: parentId, sortOrder: keyed.get(item.id) ?? item.sortOrder };
+      }
+      if (keyed.has(item.id)) return { ...item, sortOrder: keyed.get(item.id)! };
+      return item;
+    });
+    const prefs: Prefs = { ...db.prefs };
+    if (prefs.selectedNodeId === node.id) prefs.selectedNodeId = directChildren[0]?.id ?? parentId;
+    return pruneMindmapExtras({ ...db, viewItems: nextItems, prefs }, new Set([node.id]));
+  }
+
+  // legacy 模式（保持既有测试断言 100% 兼容）
   const directChildren = sortByOrder(nodes.filter((child) => child.parentItemId === node.id));
   const originalSiblings = sortByOrder(nodes.filter((sibling) => sibling.parentItemId === parentId));
   const deletedIndex = Math.max(
@@ -3985,7 +4160,8 @@ export function deleteViewNode(db: CrystalDb, itemId: string): CrystalDb {
   const prefs: Prefs = { ...db.prefs };
   if (prefs.selectedNodeId && subtreeIds.has(prefs.selectedNodeId)) prefs.selectedNodeId = null;
 
-  return { ...db, viewItems: nextItems, prefs };
+  const removedIds = new Set([...subtreeIds].filter((id) => !directChildren.some((c) => c.id === id)));
+  return pruneMindmapExtras({ ...db, viewItems: nextItems, prefs }, removedIds);
 }
 
 // ---------------------------------------------------------------------------
@@ -4447,11 +4623,35 @@ function normalizeBoardEdges(
     const fromAnchor = isBoardAnchor(raw.fromAnchor) ? raw.fromAnchor : undefined;
     const toAnchor = isBoardAnchor(raw.toAnchor) ? raw.toAnchor : undefined;
     const label = normalizeEdgeLabel(raw.label);
-    if (fromAnchor !== raw.fromAnchor || toAnchor !== raw.toAnchor || label !== raw.label) changed = true;
+    const style =
+      raw.style && (BOARD_EDGE_STYLES as readonly string[]).includes(raw.style) && raw.style !== 'curve'
+        ? raw.style
+        : undefined;
+    const dashed = raw.dashed === true ? true : undefined;
+    const arrow =
+      raw.arrow && (BOARD_EDGE_ARROWS as readonly string[]).includes(raw.arrow) && raw.arrow !== 'end'
+        ? raw.arrow
+        : undefined;
+    const color = raw.color && SECTION_COLORS.includes(raw.color) ? raw.color : undefined;
+    if (
+      fromAnchor !== raw.fromAnchor ||
+      toAnchor !== raw.toAnchor ||
+      label !== raw.label ||
+      style !== raw.style ||
+      dashed !== raw.dashed ||
+      arrow !== raw.arrow ||
+      color !== raw.color
+    ) {
+      changed = true;
+    }
     const edge: BoardEdge = { id, fromItemId, toItemId };
     if (fromAnchor) edge.fromAnchor = fromAnchor;
     if (toAnchor) edge.toAnchor = toAnchor;
     if (label) edge.label = label;
+    if (style) edge.style = style;
+    if (dashed) edge.dashed = true;
+    if (arrow) edge.arrow = arrow;
+    if (color) edge.color = color;
     edges.push(edge);
   }
   if (edges.length !== rawEdges.length) changed = true;
@@ -4530,7 +4730,7 @@ function normalizeViewConfig(
     if (columnsResult.changed) changed = true;
     config.columns = columnsResult.columns;
 
-    // v3.2 待办列：只保留「命中列 + kind=todo」的元信息，其余键一律清掉。
+    // v3.2+ 看板列元信息：保留命中列的 kind / color / wipLimit / collapsed
     if (config.columnMeta !== undefined) {
       const source = config.columnMeta;
       if (typeof source !== 'object' || source === null || Array.isArray(source)) {
@@ -4540,9 +4740,15 @@ function normalizeViewConfig(
         const nextMeta: Record<string, KanbanColumnMeta> = {};
         for (const column of config.columns) {
           const meta = (source as Record<string, KanbanColumnMeta | undefined>)[column];
-          if (meta && typeof meta === 'object' && meta.kind === KANBAN_TODO_KIND) {
-            nextMeta[column] = { kind: KANBAN_TODO_KIND };
+          if (!meta || typeof meta !== 'object') continue;
+          const clean: KanbanColumnMeta = {};
+          if (meta.kind === KANBAN_TODO_KIND) clean.kind = KANBAN_TODO_KIND;
+          if (meta.color && SECTION_COLORS.includes(meta.color)) clean.color = meta.color;
+          if (typeof meta.wipLimit === 'number' && Number.isInteger(meta.wipLimit) && meta.wipLimit >= 1 && meta.wipLimit <= 99) {
+            clean.wipLimit = meta.wipLimit;
           }
+          if (meta.collapsed === true) clean.collapsed = true;
+          if (Object.keys(clean).length > 0) nextMeta[column] = clean;
         }
         if (Object.keys(nextMeta).length === 0) {
           delete config.columnMeta;
@@ -4655,15 +4861,17 @@ function normalizeMindmap(
   const nodes = items.filter(isViewNodeItem);
   const cardItems = items.filter(isViewCardItem);
 
-  // 1) 找根；没有根就补一个（标题 = 主库名），有多个就把多余的挂到第一个根下
-  const roots = sortByOrder(nodes.filter((node) => node.parentItemId === null));
+  // 1) 找中心根（排除 isFloating 自由主题）；没有中心根就补一个，有多个就把多余非自由根挂到第一个中心根下
+  const roots = sortByOrder(nodes.filter((node) => node.parentItemId === null && !node.isFloating));
   let root = roots[0];
   if (!root) {
     if (nodes.length > 0) {
       const candidate = sortByOrder(nodes)[0];
-      const { freeOffset: _droppedOffset, freeSide: _droppedSide, ...restRoot } = candidate;
+      const { freeOffset: _droppedOffset, freeSide: _droppedSide, isFloating: _droppedFloat, floatingPos: _droppedPos, ...restRoot } = candidate;
       void _droppedOffset;
       void _droppedSide;
+      void _droppedFloat;
+      void _droppedPos;
       root = { ...restRoot, parentItemId: null };
       changed = true;
     } else {
@@ -5665,4 +5873,826 @@ export function inlineCardEmbedToSection(
   const replaced = replaceBlockInTree(host.payload.doc.blocks, embedBlockId, replacementBlocks);
   if (!replaced.replaced) return db;
   return updateCardDoc(db, host.id, replaced.blocks);
+}
+
+// ---------------------------------------------------------------------------
+// Notion / Obsidian / XMind / Heptabase 专业级领域扩展操作
+// ---------------------------------------------------------------------------
+
+/** Notion 级页面图标 / 封面 / Obsidian 别名 / 结构化属性更新。 */
+export function updateCardMeta(
+  db: CrystalDb,
+  cardId: string,
+  patch: {
+    icon?: string | null;
+    cover?: string | null;
+    aliases?: string[] | null;
+    properties?: Record<string, CardPropertyValue | null | undefined>;
+  },
+): CrystalDb {
+  return patchCard(db, cardId, (card) => {
+    let next: Card = { ...card };
+    let changed = false;
+
+    if ('icon' in patch) {
+      const icon = typeof patch.icon === 'string' ? patch.icon.trim().slice(0, 12) : '';
+      if ((card.icon ?? '') !== icon) {
+        if (icon) next = { ...next, icon };
+        else {
+          const { icon: _i, ...rest } = next;
+          next = rest as Card;
+        }
+        changed = true;
+      }
+    }
+
+    if ('cover' in patch) {
+      const cover = typeof patch.cover === 'string' ? patch.cover.trim().slice(0, 500) : '';
+      if ((card.cover ?? '') !== cover) {
+        if (cover) next = { ...next, cover };
+        else {
+          const { cover: _c, ...rest } = next;
+          next = rest as Card;
+        }
+        changed = true;
+      }
+    }
+
+    if ('aliases' in patch) {
+      const nextAliases = Array.isArray(patch.aliases)
+        ? Array.from(new Set(patch.aliases.map((a) => a.trim().slice(0, 64)).filter(Boolean))).slice(0, 16)
+        : [];
+      if (JSON.stringify(card.aliases ?? []) !== JSON.stringify(nextAliases)) {
+        if (nextAliases.length > 0) next = { ...next, aliases: nextAliases };
+        else {
+          const { aliases: _a, ...rest } = next;
+          next = rest as Card;
+        }
+        changed = true;
+      }
+    }
+
+    if (patch.properties) {
+      const merged: Record<string, CardPropertyValue> = { ...(card.properties ?? {}) };
+      for (const [rawKey, rawVal] of Object.entries(patch.properties)) {
+        const k = rawKey.trim().slice(0, 48);
+        if (!k) continue;
+        if (rawVal === null || rawVal === undefined || rawVal === '') {
+          delete merged[k];
+        } else if (Array.isArray(rawVal)) {
+          const arr = Array.from(new Set(rawVal.map((v) => String(v).trim().slice(0, 64)).filter(Boolean))).slice(0, 24);
+          if (arr.length > 0) merged[k] = arr;
+          else delete merged[k];
+        } else if (typeof rawVal === 'string') {
+          merged[k] = rawVal.trim().slice(0, 500);
+        } else if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+          merged[k] = rawVal;
+        } else if (typeof rawVal === 'boolean') {
+          merged[k] = rawVal;
+        }
+      }
+      if (JSON.stringify(card.properties ?? {}) !== JSON.stringify(merged)) {
+        if (Object.keys(merged).length > 0) next = { ...next, properties: merged };
+        else {
+          const { properties: _p, ...rest } = next;
+          next = rest as Card;
+        }
+        changed = true;
+      }
+    }
+
+    return changed ? { ...next, updatedAt: now() } : card;
+  });
+}
+
+/** Notion 级主库数据库属性列结构更新。 */
+export function updateLibraryPropertySchema(
+  db: CrystalDb,
+  libraryId: string,
+  schema: readonly CardPropertyDef[],
+): CrystalDb {
+  const lib = db.libraries.find((l) => l.id === libraryId);
+  if (!lib) return db;
+  const cleaned: CardPropertyDef[] = [];
+  const seen = new Set<string>();
+  for (const item of schema) {
+    const key = item.key.trim().slice(0, 48);
+    const label = item.label.trim().slice(0, 48);
+    if (!key || !label || seen.has(key) || !CARD_PROPERTY_TYPES.includes(item.type)) continue;
+    seen.add(key);
+    cleaned.push({
+      key,
+      label,
+      type: item.type,
+      ...(item.options && item.options.length > 0
+        ? { options: Array.from(new Set(item.options.map((o) => o.trim().slice(0, 48)).filter(Boolean))).slice(0, 32) }
+        : {}),
+      ...(typeof item.visible === 'boolean' ? { visible: item.visible } : {}),
+      ...(typeof item.width === 'number' && Number.isFinite(item.width)
+        ? { width: Math.round(clamp(item.width, 64, 480)) }
+        : {}),
+    });
+  }
+  return {
+    ...db,
+    libraries: db.libraries.map((l) => {
+      if (l.id !== libraryId) return l;
+      if (cleaned.length > 0) return { ...l, propertySchema: cleaned };
+      const { propertySchema: _ps, ...rest } = l;
+      return rest;
+    }),
+  };
+}
+
+/** 看板列元信息更新（列色 / WIP 限额 / 折叠态）。 */
+export function updateKanbanColumnMeta(
+  db: CrystalDb,
+  viewId: string,
+  columnKey: string,
+  patch: { color?: SectionColor | null; wipLimit?: number | null; collapsed?: boolean },
+): CrystalDb {
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'kanban') return db;
+  if (!viewColumns(view).includes(columnKey)) return db;
+  return updateViewConfig(db, viewId, (config) => {
+    const meta = { ...(config.columnMeta ?? {}) };
+    const current = { ...(meta[columnKey] ?? {}) };
+    if ('color' in patch) {
+      if (patch.color && SECTION_COLORS.includes(patch.color)) current.color = patch.color;
+      else delete current.color;
+    }
+    if ('wipLimit' in patch) {
+      if (typeof patch.wipLimit === 'number' && Number.isFinite(patch.wipLimit) && patch.wipLimit >= 1) {
+        current.wipLimit = Math.min(99, Math.floor(patch.wipLimit));
+      } else {
+        delete current.wipLimit;
+      }
+    }
+    if ('collapsed' in patch) {
+      if (patch.collapsed === true) current.collapsed = true;
+      else delete current.collapsed;
+    }
+    if (Object.keys(current).length > 0) meta[columnKey] = current;
+    else delete meta[columnKey];
+    const nextConfig: ViewConfig = { ...config };
+    if (Object.keys(meta).length > 0) nextConfig.columnMeta = meta;
+    else delete nextConfig.columnMeta;
+    return nextConfig;
+  });
+}
+
+/** 看板列重排顺序。 */
+export function reorderViewColumns(db: CrystalDb, viewId: string, orderedColumns: readonly string[]): CrystalDb {
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'kanban') return db;
+  const current = viewColumns(view);
+  if (orderedColumns.length !== current.length) return db;
+  const currentSet = new Set(current);
+  if (new Set(orderedColumns).size !== current.length || orderedColumns.some((c) => !currentSet.has(c))) return db;
+  return updateViewConfig(db, viewId, (config) => ({ ...config, columns: [...orderedColumns] }));
+}
+
+/** 任意看板列快速新建卡片（不仅限于待办列）。 */
+export function addKanbanCard(
+  db: CrystalDb,
+  viewId: string,
+  columnKey: string,
+  title: string,
+): { db: CrystalDb; card: NoteCard | null; itemId: string | null } {
+  const view = db.views.find((item) => item.id === viewId);
+  const trimmed = title.trim();
+  if (!view || view.viewType !== 'kanban' || !trimmed) return { db, card: null, itemId: null };
+  if (!viewColumns(view).includes(columnKey)) return { db, card: null, itemId: null };
+
+  const card = makeRichNoteCard({
+    markdown: trimmed,
+    capturedDate: toTimestamp(new Date()),
+    libraryId: view.libraryId,
+  });
+  const inserted = insertCard(db, card);
+  const mounted = mountCardToView(inserted, viewId, card.id, { columnKey });
+  if (!mounted.item) return { db, card: null, itemId: null };
+  return { db: mounted.db, card, itemId: mounted.item.id };
+}
+
+/** 看板视图显示配置（显示封面 / 展示属性列）。 */
+export function updateKanbanViewConfig(
+  db: CrystalDb,
+  viewId: string,
+  patch: { kanbanShowCover?: boolean; kanbanVisibleProps?: string[] },
+): CrystalDb {
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'kanban') return db;
+  return updateViewConfig(db, viewId, (config) => {
+    const next: ViewConfig = { ...config };
+    if (typeof patch.kanbanShowCover === 'boolean') next.kanbanShowCover = patch.kanbanShowCover;
+    if (Array.isArray(patch.kanbanVisibleProps)) {
+      const cleaned = Array.from(new Set(patch.kanbanVisibleProps.map((k) => k.trim()).filter(Boolean))).slice(0, 12);
+      if (cleaned.length > 0) next.kanbanVisibleProps = cleaned;
+      else delete next.kanbanVisibleProps;
+    }
+    return next;
+  });
+}
+
+/** Obsidian 级一键将「未链接提及」转为真正的 `[[双链]]` 节点。 */
+export function linkUnlinkedMention(
+  db: CrystalDb,
+  sourceCardId: string,
+  targetCardId: string,
+  matchedTerm: string,
+): CrystalDb {
+  if (!sourceCardId || !targetCardId || sourceCardId === targetCardId) return db;
+  const source = db.cards.find((c): c is NoteCard => c.id === sourceCardId && c.cardType === 'note' && c.triageStatus !== 'trashed');
+  const target = db.cards.find((c) => c.id === targetCardId && c.triageStatus !== 'trashed');
+  if (!source || !target) return db;
+  const res = linkUnlinkedMentionInDoc(source.payload.doc, matchedTerm, target.id, cardLabel(target));
+  if (!res.changed) return db;
+  return updateCardDoc(db, source.id, res.doc.blocks);
+}
+
+/** XMind 自由主题：在画布任意世界坐标创建独立自由主题根。 */
+export function addFloatingViewNode(
+  db: CrystalDb,
+  viewId: string,
+  title: string,
+  pos: { x: number; y: number },
+): { db: CrystalDb; node: ViewNodeItem | null } {
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'mindmap') return { db, node: null };
+  const nodes = viewNodes(db, viewId);
+  const rootSiblings = sortByOrder(nodes.filter((n) => n.parentItemId === null));
+  const last = rootSiblings[rootSiblings.length - 1];
+  const sortOrder = orderBetween(last?.sortOrder ?? null, null);
+  const timestamp = now();
+  const node: ViewNodeItem = {
+    id: newId('vi'),
+    viewId,
+    itemKind: 'node',
+    parentItemId: null,
+    title: title.trim() || '自由主题',
+    isFloating: true,
+    floatingPos: {
+      x: Math.round(clamp(Number.isFinite(pos.x) ? pos.x : 0, -8000, 8000)),
+      y: Math.round(clamp(Number.isFinite(pos.y) ? pos.y : 0, -8000, 8000)),
+    },
+    sortOrder,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  return {
+    db: { ...db, viewItems: [...db.viewItems, node], prefs: { ...db.prefs, selectedNodeId: node.id } },
+    node,
+  };
+}
+
+/** XMind 插入父主题（Alt+Enter）：在选中节点与其当前父节点之间插入一个新父主题。 */
+export function insertParentViewNode(
+  db: CrystalDb,
+  itemId: string,
+  title = '新父主题',
+): { db: CrystalDb; node: ViewNodeItem | null } {
+  const target = db.viewItems.find((i) => i.id === itemId);
+  if (!target || !isViewNodeItem(target) || target.parentItemId === null) return { db, node: null };
+  const timestamp = now();
+  const newParent: ViewNodeItem = {
+    id: newId('vi'),
+    viewId: target.viewId,
+    itemKind: 'node',
+    parentItemId: target.parentItemId,
+    title: title.trim() || '新父主题',
+    sortOrder: target.sortOrder,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const nextItems = db.viewItems
+    .map((item) =>
+      item.id === target.id && isViewNodeItem(item)
+        ? { ...item, parentItemId: newParent.id, sortOrder: orderBetween(null, null), updatedAt: timestamp }
+        : item,
+    )
+    .concat(newParent);
+  return {
+    db: { ...db, viewItems: nextItems, prefs: { ...db.prefs, selectedNodeId: newParent.id } },
+    node: newParent,
+  };
+}
+
+/** XMind 分支升级（Shift+Tab）：将节点提升为当前父节点的紧邻下一个兄弟。 */
+export function outdentViewNode(db: CrystalDb, itemId: string): CrystalDb {
+  const target = db.viewItems.find((i) => i.id === itemId);
+  if (!target || !isViewNodeItem(target) || !target.parentItemId) return db;
+  const parent = db.viewItems.find((i) => i.id === target.parentItemId);
+  if (!parent || !isViewNodeItem(parent) || parent.parentItemId === null) return db;
+  return moveViewNode(db, target.id, parent.id, 'after');
+}
+
+/** XMind 节点扩展属性更新（备注 / 标签胶囊 / 多标记 / 任务态 / 气泡附注 / 外链 / 混合结构 / 自由坐标）。 */
+export function updateViewNodeExtras(
+  db: CrystalDb,
+  itemId: string,
+  patch: {
+    note?: string | null;
+    labels?: string[] | null;
+    markers?: NodeMarker[] | null;
+    task?: 'todo' | 'done' | null;
+    callout?: string | null;
+    hyperlink?: string | null;
+    structure?: MindmapLayoutMode | null;
+    floatingPos?: { x: number; y: number } | null;
+  },
+): CrystalDb {
+  return updateViewItem(db, itemId, (item) => {
+    if (!isViewNodeItem(item)) return null;
+    let next: ViewNodeItem = item;
+    if ('note' in patch) {
+      const v = typeof patch.note === 'string' ? patch.note.trim().slice(0, 2000) : '';
+      if (v) next = { ...next, note: v };
+      else {
+        const { note: _n, ...rest } = next;
+        next = rest;
+      }
+    }
+    if ('labels' in patch) {
+      const arr = Array.isArray(patch.labels)
+        ? Array.from(new Set(patch.labels.map((l) => l.trim().slice(0, 24)).filter(Boolean))).slice(0, 8)
+        : [];
+      if (arr.length > 0) next = { ...next, labels: arr };
+      else {
+        const { labels: _l, ...rest } = next;
+        next = rest;
+      }
+    }
+    if ('markers' in patch) {
+      const arr = Array.isArray(patch.markers)
+        ? Array.from(new Set(patch.markers.filter((m) => NODE_MARKERS.includes(m)))).slice(0, 6)
+        : [];
+      if (arr.length > 0) next = { ...next, markers: arr, marker: arr[0] };
+      else {
+        const { markers: _ms, marker: _m, ...rest } = next;
+        next = rest;
+      }
+    }
+    if ('task' in patch) {
+      if (patch.task === 'todo' || patch.task === 'done') next = { ...next, task: patch.task };
+      else {
+        const { task: _t, ...rest } = next;
+        next = rest;
+      }
+    }
+    if ('callout' in patch) {
+      const v = typeof patch.callout === 'string' ? patch.callout.trim().slice(0, 120) : '';
+      if (v) next = { ...next, callout: v };
+      else {
+        const { callout: _co, ...rest } = next;
+        next = rest;
+      }
+    }
+    if ('hyperlink' in patch) {
+      const v = typeof patch.hyperlink === 'string' ? patch.hyperlink.trim().slice(0, 500) : '';
+      if (v && /^https?:\/\//i.test(v)) next = { ...next, hyperlink: v };
+      else {
+        const { hyperlink: _hl, ...rest } = next;
+        next = rest;
+      }
+    }
+    if ('structure' in patch) {
+      if (patch.structure && (MINDMAP_LAYOUT_MODES as readonly string[]).includes(patch.structure)) {
+        next = { ...next, structure: patch.structure };
+      } else {
+        const { structure: _st, ...rest } = next;
+        next = rest;
+      }
+    }
+    if ('floatingPos' in patch && next.isFloating && patch.floatingPos) {
+      next = {
+        ...next,
+        floatingPos: {
+          x: Math.round(clamp(patch.floatingPos.x, -8000, 8000)),
+          y: Math.round(clamp(patch.floatingPos.y, -8000, 8000)),
+        },
+      };
+    }
+    return next === item ? null : { ...next, updatedAt: now() };
+  });
+}
+
+/** XMind 跨分支关联连线 CRUD。 */
+export function addMindmapRelation(
+  db: CrystalDb,
+  viewId: string,
+  fromNodeId: string,
+  toNodeId: string,
+  label?: string,
+  color?: NodeColor,
+): CrystalDb {
+  if (!fromNodeId || !toNodeId || fromNodeId === toNodeId) return db;
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'mindmap') return db;
+  const nodeIds = new Set(viewNodes(db, viewId).map((n) => n.id));
+  if (!nodeIds.has(fromNodeId) || !nodeIds.has(toNodeId)) return db;
+  return updateViewConfig(db, viewId, (config) => {
+    const rels = config.mindmapRelations ?? [];
+    if (rels.some((r) => r.fromNodeId === fromNodeId && r.toNodeId === toNodeId)) return null;
+    const rel: MindmapRelation = {
+      id: `rel_${newId('vi').slice(3)}`,
+      fromNodeId,
+      toNodeId,
+      ...(label?.trim() ? { label: label.trim().slice(0, 40) } : {}),
+      ...(color && NODE_COLORS.includes(color) ? { color } : {}),
+      dashed: true,
+    };
+    return { ...config, mindmapRelations: [...rels, rel] };
+  });
+}
+
+export function updateMindmapRelation(
+  db: CrystalDb,
+  viewId: string,
+  relationId: string,
+  patch: { label?: string | null; color?: NodeColor | null; dashed?: boolean },
+): CrystalDb {
+  return updateViewConfig(db, viewId, (config) => {
+    const rels = config.mindmapRelations ?? [];
+    const idx = rels.findIndex((r) => r.id === relationId);
+    if (idx < 0) return null;
+    const cur = rels[idx];
+    let next: MindmapRelation = { ...cur };
+    if ('label' in patch) {
+      const v = typeof patch.label === 'string' ? patch.label.trim().slice(0, 40) : '';
+      if (v) next.label = v;
+      else delete next.label;
+    }
+    if ('color' in patch) {
+      if (patch.color && NODE_COLORS.includes(patch.color)) next.color = patch.color;
+      else delete next.color;
+    }
+    if (typeof patch.dashed === 'boolean') next.dashed = patch.dashed;
+    const copy = [...rels];
+    copy[idx] = next;
+    return { ...config, mindmapRelations: copy };
+  });
+}
+
+export function removeMindmapRelation(db: CrystalDb, viewId: string, relationId: string): CrystalDb {
+  return updateViewConfig(db, viewId, (config) => {
+    const rels = config.mindmapRelations ?? [];
+    const kept = rels.filter((r) => r.id !== relationId);
+    if (kept.length === rels.length) return null;
+    const next: ViewConfig = { ...config };
+    if (kept.length > 0) next.mindmapRelations = kept;
+    else delete next.mindmapRelations;
+    return next;
+  });
+}
+
+/** XMind 概要括号（Summary）CRUD。 */
+export function addMindmapSummary(
+  db: CrystalDb,
+  viewId: string,
+  nodeIds: readonly string[],
+  title = '概要',
+  color?: NodeColor,
+): CrystalDb {
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'mindmap' || nodeIds.length === 0) return db;
+  const nodes = viewNodes(db, viewId);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const valid = nodeIds.map((id) => byId.get(id)).filter((n): n is ViewNodeItem => Boolean(n && n.parentItemId));
+  if (valid.length === 0) return db;
+  const parentNodeId = valid[0].parentItemId!;
+  const sameParentIds = Array.from(new Set(valid.filter((n) => n.parentItemId === parentNodeId).map((n) => n.id)));
+  if (sameParentIds.length === 0) return db;
+  return updateViewConfig(db, viewId, (config) => {
+    const sums = config.mindmapSummaries ?? [];
+    const summary: MindmapSummary = {
+      id: `sum_${newId('vi').slice(3)}`,
+      parentNodeId,
+      nodeIds: sameParentIds,
+      title: title.trim().slice(0, 80) || '概要',
+      ...(color && NODE_COLORS.includes(color) ? { color } : {}),
+    };
+    return { ...config, mindmapSummaries: [...sums, summary] };
+  });
+}
+
+export function updateMindmapSummary(
+  db: CrystalDb,
+  viewId: string,
+  summaryId: string,
+  patch: { title?: string; color?: NodeColor | null },
+): CrystalDb {
+  return updateViewConfig(db, viewId, (config) => {
+    const sums = config.mindmapSummaries ?? [];
+    const idx = sums.findIndex((s) => s.id === summaryId);
+    if (idx < 0) return null;
+    const next = { ...sums[idx] };
+    if (typeof patch.title === 'string' && patch.title.trim()) next.title = patch.title.trim().slice(0, 80);
+    if ('color' in patch) {
+      if (patch.color && NODE_COLORS.includes(patch.color)) next.color = patch.color;
+      else delete next.color;
+    }
+    const copy = [...sums];
+    copy[idx] = next;
+    return { ...config, mindmapSummaries: copy };
+  });
+}
+
+export function removeMindmapSummary(db: CrystalDb, viewId: string, summaryId: string): CrystalDb {
+  return updateViewConfig(db, viewId, (config) => {
+    const sums = config.mindmapSummaries ?? [];
+    const kept = sums.filter((s) => s.id !== summaryId);
+    if (kept.length === sums.length) return null;
+    const next: ViewConfig = { ...config };
+    if (kept.length > 0) next.mindmapSummaries = kept;
+    else delete next.mindmapSummaries;
+    return next;
+  });
+}
+
+/** XMind 外框（Boundary）CRUD。 */
+export function addMindmapBoundary(
+  db: CrystalDb,
+  viewId: string,
+  nodeIds: readonly string[],
+  title?: string,
+  color: SectionColor = 'indigo',
+): CrystalDb {
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'mindmap' || nodeIds.length === 0) return db;
+  const allIds = new Set(viewNodes(db, viewId).map((n) => n.id));
+  const validIds = Array.from(new Set(nodeIds.filter((id) => allIds.has(id))));
+  if (validIds.length === 0) return db;
+  return updateViewConfig(db, viewId, (config) => {
+    const bounds = config.mindmapBoundaries ?? [];
+    const boundary: MindmapBoundary = {
+      id: `bnd_${newId('vi').slice(3)}`,
+      nodeIds: validIds,
+      ...(title?.trim() ? { title: title.trim().slice(0, 60) } : {}),
+      color: SECTION_COLORS.includes(color) ? color : 'indigo',
+    };
+    return { ...config, mindmapBoundaries: [...bounds, boundary] };
+  });
+}
+
+export function updateMindmapBoundary(
+  db: CrystalDb,
+  viewId: string,
+  boundaryId: string,
+  patch: { title?: string | null; color?: SectionColor },
+): CrystalDb {
+  return updateViewConfig(db, viewId, (config) => {
+    const bounds = config.mindmapBoundaries ?? [];
+    const idx = bounds.findIndex((b) => b.id === boundaryId);
+    if (idx < 0) return null;
+    const next = { ...bounds[idx] };
+    if ('title' in patch) {
+      const v = typeof patch.title === 'string' ? patch.title.trim().slice(0, 60) : '';
+      if (v) next.title = v;
+      else delete next.title;
+    }
+    if (patch.color && SECTION_COLORS.includes(patch.color)) next.color = patch.color;
+    const copy = [...bounds];
+    copy[idx] = next;
+    return { ...config, mindmapBoundaries: copy };
+  });
+}
+
+export function removeMindmapBoundary(db: CrystalDb, viewId: string, boundaryId: string): CrystalDb {
+  return updateViewConfig(db, viewId, (config) => {
+    const bounds = config.mindmapBoundaries ?? [];
+    const kept = bounds.filter((b) => b.id !== boundaryId);
+    if (kept.length === bounds.length) return null;
+    const next: ViewConfig = { ...config };
+    if (kept.length > 0) next.mindmapBoundaries = kept;
+    else delete next.mindmapBoundaries;
+    return next;
+  });
+}
+
+/** XMind 智能粘贴大纲（缩进文本 / Markdown 标题与列表 → 自动生成多级导图子树）。 */
+export function importMindmapOutline(
+  db: CrystalDb,
+  viewId: string,
+  parentNodeId: string,
+  rawText: string,
+): { db: CrystalDb; createdNodeIds: string[] } {
+  const lines = rawText
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return { db, createdNodeIds: [] };
+
+  interface ParsedEntry {
+    depth: number;
+    title: string;
+    task?: 'todo' | 'done';
+  }
+  const entries: ParsedEntry[] = [];
+  for (const line of lines) {
+    const headingMatch = line.match(/^\s*(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      entries.push({ depth: headingMatch[1].length - 1, title: headingMatch[2].trim() });
+      continue;
+    }
+    const expanded = line.replace(/\t/g, '  ');
+    const leadingSpaces = expanded.match(/^(\s*)/)?.[1].length ?? 0;
+    let body = expanded.trim();
+    let task: 'todo' | 'done' | undefined;
+    const todoMatch = body.match(/^[-*+]\s+\[([ xX])\]\s+(.+)$/);
+    if (todoMatch) {
+      task = todoMatch[1].toLowerCase() === 'x' ? 'done' : 'todo';
+      body = todoMatch[2].trim();
+    } else {
+      body = body.replace(/^(?:[-*+]|\d+[.)])\s+/, '').trim();
+    }
+    if (!body) continue;
+    entries.push({ depth: Math.floor(leadingSpaces / 2), title: body, ...(task ? { task } : {}) });
+  }
+  if (entries.length === 0) return { db, createdNodeIds: [] };
+
+  const minDepth = Math.min(...entries.map((e) => e.depth));
+  let curDb = db;
+  const createdNodeIds: string[] = [];
+  const stack: Array<{ depth: number; nodeId: string }> = [{ depth: -1, nodeId: parentNodeId }];
+
+  for (const entry of entries) {
+    const relDepth = entry.depth - minDepth;
+    while (stack.length > 1 && stack[stack.length - 1].depth >= relDepth) {
+      stack.pop();
+    }
+    const targetParent = stack[stack.length - 1].nodeId;
+    const res = addViewNode(curDb, { viewId, parentItemId: targetParent, title: entry.title });
+    if (!res.node) continue;
+    curDb = res.db;
+    if (entry.task) {
+      curDb = updateViewNodeExtras(curDb, res.node.id, { task: entry.task });
+    }
+    createdNodeIds.push(res.node.id);
+    stack.push({ depth: relDepth, nodeId: res.node.id });
+  }
+  return { db: curDb, createdNodeIds };
+}
+
+/** Heptabase 级多选卡片精准对齐与等距分布（Align L/C/R/T/M/B & Distribute H/V）。 */
+export type BoardAlignmentKind =
+  | 'left'
+  | 'center'
+  | 'right'
+  | 'top'
+  | 'middle'
+  | 'bottom'
+  | 'distribute-h'
+  | 'distribute-v';
+
+export function alignBoardItems(
+  db: CrystalDb,
+  viewId: string,
+  itemIds: readonly string[],
+  alignment: BoardAlignmentKind,
+  measuredHeights?: Readonly<Record<string, number>>,
+): CrystalDb {
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'board' || view.config?.boardLocked) return db;
+  const wanted = new Set(itemIds);
+  const targets = db.viewItems.filter(
+    (item): item is ViewCardItem =>
+      item.viewId === viewId && isViewCardItem(item) && wanted.has(item.id) && !item.locked,
+  );
+  if (targets.length < 2) return db;
+
+  const rects = targets.map((item) => {
+    const x = item.posX ?? 24;
+    const y = item.posY ?? 24;
+    const w = boardCardWidthOf(item);
+    const h = measuredHeights?.[item.id] ?? (item.displayMode === 'folded' ? 46 : 148);
+    return { item, x, y, w, h };
+  });
+
+  const updates = new Map<string, { posX: number; posY: number }>();
+  if (alignment === 'left') {
+    const minX = Math.min(...rects.map((r) => r.x));
+    for (const r of rects) updates.set(r.item.id, { posX: minX, posY: r.y });
+  } else if (alignment === 'right') {
+    const maxR = Math.max(...rects.map((r) => r.x + r.w));
+    for (const r of rects) updates.set(r.item.id, { posX: Math.max(0, maxR - r.w), posY: r.y });
+  } else if (alignment === 'center') {
+    const minX = Math.min(...rects.map((r) => r.x));
+    const maxR = Math.max(...rects.map((r) => r.x + r.w));
+    const mid = (minX + maxR) / 2;
+    for (const r of rects) updates.set(r.item.id, { posX: Math.max(0, Math.round(mid - r.w / 2)), posY: r.y });
+  } else if (alignment === 'top') {
+    const minY = Math.min(...rects.map((r) => r.y));
+    for (const r of rects) updates.set(r.item.id, { posX: r.x, posY: minY });
+  } else if (alignment === 'bottom') {
+    const maxB = Math.max(...rects.map((r) => r.y + r.h));
+    for (const r of rects) updates.set(r.item.id, { posX: r.x, posY: Math.max(0, maxB - r.h) });
+  } else if (alignment === 'middle') {
+    const minY = Math.min(...rects.map((r) => r.y));
+    const maxB = Math.max(...rects.map((r) => r.y + r.h));
+    const mid = (minY + maxB) / 2;
+    for (const r of rects) updates.set(r.item.id, { posX: r.x, posY: Math.max(0, Math.round(mid - r.h / 2)) });
+  } else if (alignment === 'distribute-h' && rects.length >= 3) {
+    const sorted = [...rects].sort((a, b) => a.x - b.x);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const totalW = sorted.reduce((acc, r) => acc + r.w, 0);
+    const span = last.x + last.w - first.x;
+    const gap = (span - totalW) / (sorted.length - 1);
+    let cursor = first.x;
+    for (const r of sorted) {
+      updates.set(r.item.id, { posX: Math.max(0, Math.round(cursor)), posY: r.y });
+      cursor += r.w + gap;
+    }
+  } else if (alignment === 'distribute-v' && rects.length >= 3) {
+    const sorted = [...rects].sort((a, b) => a.y - b.y);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const totalH = sorted.reduce((acc, r) => acc + r.h, 0);
+    const span = last.y + last.h - first.y;
+    const gap = (span - totalH) / (sorted.length - 1);
+    let cursor = first.y;
+    for (const r of sorted) {
+      updates.set(r.item.id, { posX: r.x, posY: Math.max(0, Math.round(cursor)) });
+      cursor += r.h + gap;
+    }
+  } else {
+    return db;
+  }
+
+  const timestamp = now();
+  return withViewItems(
+    db,
+    db.viewItems.map((item) => {
+      const next = updates.get(item.id);
+      if (!next || !isViewCardItem(item)) return item;
+      return { ...item, posX: Math.round(next.posX), posY: Math.round(next.posY), updatedAt: timestamp };
+    }),
+  );
+}
+
+/** Heptabase 白板轻量元素 CRUD（纯文本标注 / 彩色便签 / 嵌套视图传送门）。 */
+export function addBoardTextNode(
+  db: CrystalDb,
+  viewId: string,
+  input: Omit<BoardTextNode, 'id'>,
+): { db: CrystalDb; node: BoardTextNode | null } {
+  const view = db.views.find((v) => v.id === viewId);
+  if (!view || view.viewType !== 'board') return { db, node: null };
+  const node: BoardTextNode = {
+    id: `btn_${newId('vi').slice(3)}`,
+    kind: input.kind,
+    text: input.text.slice(0, 2000),
+    posX: Math.max(0, Math.round(Number.isFinite(input.posX) ? input.posX : 40)),
+    posY: Math.max(0, Math.round(Number.isFinite(input.posY) ? input.posY : 40)),
+    ...(input.width ? { width: Math.round(clamp(input.width, 100, 800)) } : {}),
+    ...(input.height ? { height: Math.round(clamp(input.height, 40, 800)) } : {}),
+    ...(input.color && SECTION_COLORS.includes(input.color) ? { color: input.color } : {}),
+    ...(input.kind === 'portal' && input.targetViewId ? { targetViewId: input.targetViewId } : {}),
+    ...(input.fontSize ? { fontSize: input.fontSize } : {}),
+  };
+  const nextDb = updateViewConfig(db, viewId, (config) => ({
+    ...config,
+    boardTextNodes: [...(config.boardTextNodes ?? []), node],
+  }));
+  return { db: nextDb, node };
+}
+
+export function updateBoardTextNode(
+  db: CrystalDb,
+  viewId: string,
+  nodeId: string,
+  patch: Partial<Omit<BoardTextNode, 'id' | 'kind'>>,
+): CrystalDb {
+  return updateViewConfig(db, viewId, (config) => {
+    const list = config.boardTextNodes ?? [];
+    const idx = list.findIndex((n) => n.id === nodeId);
+    if (idx < 0) return null;
+    const cur = list[idx];
+    const next: BoardTextNode = {
+      ...cur,
+      ...(patch.text !== undefined ? { text: patch.text.slice(0, 2000) } : {}),
+      ...(patch.posX !== undefined && Number.isFinite(patch.posX) ? { posX: Math.max(0, Math.round(patch.posX)) } : {}),
+      ...(patch.posY !== undefined && Number.isFinite(patch.posY) ? { posY: Math.max(0, Math.round(patch.posY)) } : {}),
+      ...(patch.width !== undefined && Number.isFinite(patch.width) ? { width: Math.round(clamp(patch.width, 100, 800)) } : {}),
+      ...(patch.height !== undefined && Number.isFinite(patch.height) ? { height: Math.round(clamp(patch.height, 40, 800)) } : {}),
+      ...(patch.color && SECTION_COLORS.includes(patch.color) ? { color: patch.color } : {}),
+      ...(patch.fontSize ? { fontSize: patch.fontSize } : {}),
+    };
+    const copy = [...list];
+    copy[idx] = next;
+    return { ...config, boardTextNodes: copy };
+  });
+}
+
+export function removeBoardTextNode(db: CrystalDb, viewId: string, nodeId: string): CrystalDb {
+  return updateViewConfig(db, viewId, (config) => {
+    const list = config.boardTextNodes ?? [];
+    const kept = list.filter((n) => n.id !== nodeId);
+    if (kept.length === list.length) return null;
+    const next: ViewConfig = { ...config };
+    if (kept.length > 0) next.boardTextNodes = kept;
+    else delete next.boardTextNodes;
+    return next;
+  });
 }

@@ -208,6 +208,11 @@ describe('UX 体验打磨核心不变量', () => {
       ...db,
       prefs: {
         ...db.prefs,
+        enableTasksHub: false,
+        enableCalendarView: false,
+        enableFlashcardsReview: false,
+        showTagTreeInSidebar: false,
+        showNotesInSidebarTree: true,
         showAiInSidebar: false,
         enableDailyReview: true,
         enableGraphView: true,
@@ -226,6 +231,11 @@ describe('UX 体验打磨核心不变量', () => {
     expect(nextCard?.titleColor).toBe('blue');
     expect(nextCard?.titleAlign).toBe('center');
 
+    expect(roundTripped.prefs.enableTasksHub).toBe(false);
+    expect(roundTripped.prefs.enableCalendarView).toBe(false);
+    expect(roundTripped.prefs.enableFlashcardsReview).toBe(false);
+    expect(roundTripped.prefs.showTagTreeInSidebar).toBe(false);
+    expect(roundTripped.prefs.showNotesInSidebarTree).toBe(true);
     expect(roundTripped.prefs.showAiInSidebar).toBe(false);
     expect(roundTripped.prefs.enableDailyReview).toBe(true);
     expect(roundTripped.prefs.enableGraphView).toBe(true);

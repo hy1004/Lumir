@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { zh } from '@blocknote/core/locales';
+import { en, zh } from '@blocknote/core/locales';
 import { BlockNoteView, type Theme } from '@blocknote/mantine';
 import {
   SuggestionMenuController,
@@ -30,13 +30,20 @@ import { useApp } from '@/app/store';
 import {
   EDITOR_INSERT_MARKDOWN_EVENT,
   EDITOR_JUMP_BLOCK_EVENT,
+  OPEN_NOTE_TEMPLATES_EVENT,
   type EditorInsertMarkdownDetail,
   type EditorJumpBlockDetail,
+  type OpenNoteTemplatesDetail,
 } from '@/app/events';
+import { findMatchesInBlocks, replaceInBlocks } from '@/domain/docFindReplace';
+import { recordCardSnapshot, type CardSnapshot } from '@/data/cardHistory';
+import { generateFlashcardsFromCard } from '@/ai/flashcardGen';
+import { CardHistoryModal } from './CardHistoryModal';
 import { DEFAULT_AI_PREFS } from '@/domain/migrate';
 import { Icon, type IconName } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { Button, cn } from '@/components/ui';
+import { useI18n } from '@/i18n';
 import {
   blockPlainText,
   blockTextWithMath,
@@ -65,7 +72,8 @@ import {
 import { getSavedCollapsedHeadings, saveCollapsedHeadings } from '@/app/headingFoldMemory';
 import { extractStandaloneDisplayMath, hasMathSyntax } from '@/lib/math';
 import type { DocStats } from '@/domain/richdoc';
-import { selectCard, selectCardBacklinks, selectCardLocations, selectLibrary } from '@/domain/selectors';
+import { selectCard, selectCardBacklinks, selectCardLocations, selectLibrary, selectTagCounts } from '@/domain/selectors';
+import { DocPageCover, DocPageMetaActions, DocPropertiesPanel } from './DocPageMetaHeader';
 import { searchIndexedCards } from '@/domain/searchIndex';
 import {
   cardLabel,
@@ -140,9 +148,6 @@ const THEME: Theme = {
   borderRadius: 8,
   fontFamily: 'var(--font-sans)',
 };
-
-/** 中文词典（自定义块的占位提示在 editor.css 里用 data-placeholder 单独处理）。 */
-const DICTIONARY = zh;
 
 /** 浮层联想菜单（/ · [[）：固定引用避免重渲染重启渐隐，始终 100% 不透明且压过代码块。 */
 const SUGGESTION_FLOATING_OPTIONS = {
@@ -556,12 +561,26 @@ const DOC_TITLE_COLOR_META: ReadonlyArray<{
 
 export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const { state, actions } = useApp();
+  const { lang, t } = useI18n();
   const card = state.db.cards.find(
     (item): item is NoteCard => item.id === cardId && item.cardType === 'note',
   );
   const [stylePopoverOpen, setStylePopoverOpen] = useState(false);
   const [docMoreOpen, setDocMoreOpen] = useState(false);
-  const [showFormatBar, setShowFormatBar] = useState(true);
+  const [showFormatBar, setShowFormatBar] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lumir_doc_format_bar_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('lumir_doc_format_bar_v1', showFormatBar ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [showFormatBar]);
   const stylePopoverRef = useRef<HTMLDivElement | null>(null);
   const docMoreRef = useRef<HTMLDivElement | null>(null);
 
@@ -621,11 +640,11 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     {
       schema,
       initialContent: initialBlocks,
-      dictionary: DICTIONARY,
+      dictionary: lang === 'en' ? en : zh,
       uploadFile: (file) => imageFileToDataUrl(file),
       extensions: [hashtagExtension, mathInputExtension],
     },
-    [cardId],
+    [cardId, lang],
   );
 
   const [stats, setStats] = useState<DocStats>(() =>
@@ -706,15 +725,40 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const [inlineAiSelectedText, setInlineAiSelectedText] = useState('');
   const [hasTextSelection, setHasTextSelection] = useState(false);
   const inlineAiRangeRef = useRef<{ from: number; to: number } | null>(null);
-  // 文档内搜索（Ctrl/⌘+F）
+  // 文档内查找与替换（Ctrl/⌘+F、Ctrl/⌘+H）
   const [docFindOpen, setDocFindOpen] = useState(false);
+  const [docReplaceOpen, setDocReplaceOpen] = useState(false);
   const [docFindQuery, setDocFindQuery] = useState('');
+  const [docReplaceValue, setDocReplaceValue] = useState('');
+  const [docFindCaseSensitive, setDocFindCaseSensitive] = useState(false);
+  const [docFindRegex, setDocFindRegex] = useState(false);
   const [docFindIdx, setDocFindIdx] = useState(0);
   const docFindInputRef = useRef<HTMLInputElement | null>(null);
+  // Markdown 源码模式（Ctrl/⌘+/）
+  const [sourceMode, setSourceMode] = useState(false);
+  const [sourceDraft, setSourceDraft] = useState('');
+  // 打字机滚动模式（Alt+Shift+T，持久化在本机）
+  const [typewriterMode, setTypewriterMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lumir_editor_typewriter_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  // 版本历史弹窗
+  const [historyOpen, setHistoryOpen] = useState(false);
   // 划词浮动格式条（粗体 / 斜体 / 代码 / 高亮 / 外链 / AI 改写）
   const [selectionBubble, setSelectionBubble] = useState<{ left: number; top: number } | null>(null);
   const [linkInputOpen, setLinkInputOpen] = useState(false);
   const [linkUrlDraft, setLinkUrlDraft] = useState('');
+  const [colorPickerOpen, setColorPickerOpen] = useState(false);
+  const [showPropsPanel, setShowPropsPanel] = useState(() =>
+    Boolean(
+      (card?.properties && Object.keys(card.properties).length > 0) ||
+      (card?.aliases && card.aliases.length > 0),
+    ),
+  );
   // 专注写作模式（全屏编辑时隐藏冗余元信息与侧栏干扰）
   const [focusMode, setFocusMode] = useState(false);
   const backlinkCount = useMemo(() => selectCardBacklinks(state.db, cardId).totalCount, [state.db, cardId]);
@@ -836,6 +880,8 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     lastSavedBlocksRef.current = serialized;
     dirtyRef.current = false;
     setDirty(false);
+    // 自动留存本地版本快照（内部自带 2 分钟 / 40 字变化节流与去重）
+    recordCardSnapshot(cardId, latestTitleRef.current, markdownFromBlocks(blocks), 'auto');
     return 'saved';
   }, [actions, cardId, getBlocks]);
 
@@ -1042,6 +1088,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   const handleSelectionChange = useCallback(() => {
     syncToolbar();
     syncHistory();
+    centerActiveBlockForTypewriter();
     try {
       const cursorBlock = editor.getTextCursorPosition().block;
       if (cursorBlock?.id) revealBlockIfFoldedRef.current(cursorBlock.id, false);
@@ -1078,23 +1125,15 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     }
   }, [editor, syncHistory, syncToolbar]);
 
-  // 文档内查找匹配块（Ctrl/⌘+F）
-  const docFindMatches = useMemo(() => {
-    const q = docFindQuery.trim().toLowerCase();
-    if (!docFindOpen || !q) return [] as Array<{ blockId: string; preview: string }>;
-    const hits: Array<{ blockId: string; preview: string }> = [];
-    const walk = (blocks: readonly RichBlock[]) => {
-      for (const b of blocks) {
-        const text = blockPlainText(b);
-        if (b.id && text.toLowerCase().includes(q)) {
-          hits.push({ blockId: b.id, preview: text.slice(0, 80) });
-        }
-        if (b.children?.length) walk(b.children);
-      }
-    };
-    walk(getBlocks());
-    return hits;
-  }, [docFindOpen, docFindQuery, getBlocks, stats]);
+  // 文档内查找与替换（Ctrl/⌘+F、Ctrl/⌘+H）
+  const docFindResult = useMemo(() => {
+    if (!docFindOpen || !docFindQuery) return { matches: [], error: undefined };
+    return findMatchesInBlocks(getBlocks(), docFindQuery, {
+      caseSensitive: docFindCaseSensitive,
+      useRegex: docFindRegex,
+    });
+  }, [docFindOpen, docFindQuery, docFindCaseSensitive, docFindRegex, getBlocks, stats]);
+  const docFindMatches = docFindResult.matches;
 
   const jumpToDocFindMatch = useCallback(
     (nextIndex: number) => {
@@ -1117,6 +1156,55 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       else scrollToTarget();
     },
     [docFindMatches, editor],
+  );
+
+  const handleDocReplace = useCallback(
+    (replaceAll: boolean) => {
+      if (!docFindQuery || docFindMatches.length === 0) return;
+      const safeIdx = Math.min(docFindIdx, docFindMatches.length - 1);
+      const targetMatch = replaceAll
+        ? undefined
+        : {
+            blockId: docFindMatches[safeIdx].blockId,
+            occurrenceIndex: docFindMatches[safeIdx].occurrenceIndex,
+          };
+      const res = replaceInBlocks(getBlocks(), docFindQuery, docReplaceValue, {
+        caseSensitive: docFindCaseSensitive,
+        useRegex: docFindRegex,
+        targetMatch,
+      });
+      if (res.error) {
+        actions.reportError(res.error);
+        return;
+      }
+      if (res.replacedCount === 0) return;
+      try {
+        editor.replaceBlocks(editor.document, res.blocks as unknown as EditorPartialBlock[]);
+        dirtyRef.current = true;
+        setDirty(true);
+        syncStats();
+        scheduleSave();
+        actions.issueToast(
+          replaceAll ? `已替换全部 ${res.replacedCount} 处匹配` : '已替换 1 处匹配',
+          true,
+        );
+      } catch (err) {
+        actions.reportError(`替换失败：${errorMessage(err)}`);
+      }
+    },
+    [
+      actions,
+      docFindCaseSensitive,
+      docFindIdx,
+      docFindMatches,
+      docFindQuery,
+      docFindRegex,
+      docReplaceValue,
+      editor,
+      getBlocks,
+      scheduleSave,
+      syncStats,
+    ],
   );
 
   const applySelectionLink = useCallback(() => {
@@ -1268,6 +1356,8 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     (markdown: string) => {
       const blocks = parseMarkdownToEditorBlocks(markdown);
       if (blocks.length === 0) return;
+      // AI 改写前强制保存一份版本快照，随时可在版本历史 Diff 找回原稿
+      recordCardSnapshot(cardId, latestTitleRef.current, markdownFromBlocks(getBlocks()), 'before_ai');
       const range = inlineAiRangeRef.current;
       if (range && range.to > range.from) {
         try {
@@ -1286,8 +1376,100 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       }
       finishInsert();
     },
-    [actions, editor, finishInsert, insertBlocks, parseMarkdownToEditorBlocks, scheduleSave],
+    [actions, cardId, editor, finishInsert, getBlocks, insertBlocks, parseMarkdownToEditorBlocks, scheduleSave],
   );
+
+  // Markdown 源码模式切换（Ctrl/⌘+/）
+  const flushSourceDraftToEditor = useCallback(
+    (draft: string) => {
+      const parsed = parseMarkdownToEditorBlocks(draft);
+      if (parsed.length > 0) {
+        editor.replaceBlocks(editor.document, parsed as unknown as EditorPartialBlock[]);
+      } else {
+        editor.replaceBlocks(editor.document, [paragraphBlock('') as unknown as EditorPartialBlock]);
+      }
+      const titleBlock = getTitleBlock();
+      setTitle(titleBlock ? blockTextWithMath(titleBlock as unknown as RichBlock) : '');
+      syncStats();
+      dirtyRef.current = true;
+      setDirty(true);
+      saveRef.current();
+    },
+    [editor, getTitleBlock, parseMarkdownToEditorBlocks, syncStats],
+  );
+
+  const toggleSourceMode = useCallback(() => {
+    if (!sourceMode) {
+      setSourceDraft(markdownFromBlocks(getBlocks()));
+      setSourceMode(true);
+    } else {
+      flushSourceDraftToEditor(sourceDraft);
+      setSourceMode(false);
+      window.requestAnimationFrame(() => editor.focus());
+    }
+  }, [editor, flushSourceDraftToEditor, getBlocks, sourceDraft, sourceMode]);
+
+  const toggleTypewriterMode = useCallback(() => {
+    setTypewriterMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('lumir_editor_typewriter_v1', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
+  const restoreCardFromSnapshot = useCallback(
+    (snapshot: CardSnapshot) => {
+      // 恢复前留一份当前备份
+      recordCardSnapshot(
+        cardId,
+        latestTitleRef.current,
+        sourceMode ? sourceDraft : markdownFromBlocks(getBlocks()),
+        'before_restore',
+      );
+      if (sourceMode) {
+        setSourceDraft(snapshot.markdown);
+      }
+      const parsed = parseMarkdownToEditorBlocks(snapshot.markdown);
+      if (parsed.length > 0) {
+        editor.replaceBlocks(editor.document, parsed as unknown as EditorPartialBlock[]);
+      }
+      const titleBlock = getTitleBlock();
+      setTitle(titleBlock ? blockTextWithMath(titleBlock as unknown as RichBlock) : snapshot.title);
+      dirtyRef.current = true;
+      setDirty(true);
+      syncStats();
+      saveRef.current();
+      actions.issueToast('已恢复到所选版本', true);
+    },
+    [actions, cardId, editor, getBlocks, getTitleBlock, parseMarkdownToEditorBlocks, sourceDraft, sourceMode, syncStats],
+  );
+
+  // 打字机模式：每次选区或输入变更时，平滑将当前块居中在视口约 42% 高度处
+  const centerActiveBlockForTypewriter = useCallback(() => {
+    if (!typewriterMode || sourceMode) return;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    try {
+      const block = editor.getTextCursorPosition().block;
+      const root = editor.domElement;
+      if (!block?.id || !root) return;
+      const el = root.querySelector<HTMLElement>(`[data-id="${CSS.escape(block.id)}"]`);
+      if (!el) return;
+      const elRect = el.getBoundingClientRect();
+      const scRect = scroller.getBoundingClientRect();
+      const targetOffset = scRect.top + scRect.height * 0.42;
+      const delta = elRect.top + elRect.height / 2 - targetOffset;
+      if (Math.abs(delta) > 28) {
+        scroller.scrollBy({ top: delta, behavior: 'smooth' });
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [editor, sourceMode, typewriterMode]);
 
   const handleInlineAiInsertCursor = useCallback(
     (markdown: string) => {
@@ -2446,12 +2628,18 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         case 'math':
           insertBlocks([{ type: 'math', props: { latex: '' } }]);
           break;
+        case 'inlineMath':
+          editor.insertInlineContent([{ type: 'inlineMath', props: { latex: '' } } as never]);
+          dirtyRef.current = true;
+          setDirty(true);
+          scheduleSave();
+          break;
         default:
           break;
       }
       finishInsert();
     },
-    [finishInsert, insertBlocks],
+    [editor, finishInsert, insertBlocks, scheduleSave],
   );
 
   const insertInteractiveWidget = useCallback(
@@ -3006,6 +3194,10 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
   const handleClose = useCallback(() => {
     clearTimer();
+    if (sourceMode) {
+      flushSourceDraftToEditor(sourceDraft);
+      setSourceMode(false);
+    }
     const closeSelf = isDocSidePeek ? actions.closePeekEditor : actions.closeEditor;
     const blocks = getBlocks();
     if (!docHasContent({ version: 1, blocks })) {
@@ -3243,6 +3435,26 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         window.setTimeout(() => docFindInputRef.current?.focus(), 20);
         return;
       }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'h') {
+        event.preventDefault();
+        event.stopPropagation();
+        setDocFindOpen(true);
+        setDocReplaceOpen(true);
+        window.setTimeout(() => docFindInputRef.current?.focus(), 20);
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key === '/') {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleSourceMode();
+        return;
+      }
+      if (event.altKey && event.shiftKey && event.key.toLowerCase() === 't') {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleTypewriterMode();
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'j') {
         event.preventDefault();
         event.stopPropagation();
@@ -3258,6 +3470,11 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
+        if (sourceMode) {
+          flushSourceDraftToEditor(sourceDraft);
+          actions.issueToast('已从源码保存');
+          return;
+        }
         const result = saveRef.current();
         if (result === 'empty') actions.reportError('正文为空，没有可保存的内容');
         else actions.issueToast('已保存到本地');
@@ -3304,8 +3521,16 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         setInlineAiOpen(false);
         return;
       }
-      // BlockNote 自己的浮层（拖拽菜单 / 表格菜单）优先
+      // BlockNote 自己的浮层（拖拽菜单 / 表格菜单）或行内/块级公式编辑器激活时，Esc 仅交由其自身处理
       if (hasVisibleBlockNoteFloatingUI()) return;
+      const evtTarget = event.target instanceof Element ? event.target : null;
+      if (
+        document.querySelector('[data-inline-math-popover="true"]') ||
+        evtTarget?.closest('[data-math-block="true"] textarea') ||
+        document.querySelector('[data-math-block="true"] textarea')
+      ) {
+        return;
+      }
       // 桌面伴随栏（peek）下：裸 Esc 不主动关掉右栏编辑器，留给外壳清除多选/浮层；全屏模式才关闭编辑器
       if (peek) return;
       // 编辑器是最内层模态：吃掉这次 Esc，避免白板 / 外壳再响应一次（一次 Esc 关两层）
@@ -3315,7 +3540,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [actions, companionOverlayOpen, docFindOpen, focusMode, handleClose, imageAction, inlineAiOpen, insertOpen, isDocSidePeek, lightbox, menu, openInlineAi, peek, scanOpen]);
+  }, [actions, companionOverlayOpen, docFindOpen, flushSourceDraftToEditor, focusMode, handleClose, imageAction, inlineAiOpen, insertOpen, isDocSidePeek, lightbox, menu, openInlineAi, peek, scanOpen, sourceDraft, sourceMode, toggleSourceMode, toggleTypewriterMode]);
 
   const pdfLocation = useMemo(
     () => mountedLocations.find((loc) => loc.viewType === 'pdf' && loc.page !== null) ?? null,
@@ -3390,15 +3615,15 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           <div className="space-y-2.5 rounded-lg bg-paper/65 p-2.5">
             <div>
               <div className="mb-1 flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ink-500">字体风格</span>
-                <span className="text-[10px] text-ink-400">全局默认</span>
+                <span className="text-[11px] font-medium text-ink-500">{t('字体风格', 'Font Style')}</span>
+                <span className="text-[10px] text-ink-400">{t('全局默认', 'Global')}</span>
               </div>
               <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
                 {(
                   [
-                    { id: 'system' as FontMode, label: '系统' },
-                    { id: 'crystal' as FontMode, label: '无衬线' },
-                    { id: 'serif' as FontMode, label: '衬线' },
+                    { id: 'system' as FontMode, label: t('系统', 'System') },
+                    { id: 'crystal' as FontMode, label: t('无衬线', 'Sans') },
+                    { id: 'serif' as FontMode, label: t('衬线', 'Serif') },
                   ] as const
                 ).map((opt) => (
                   <button
@@ -3420,15 +3645,15 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
 
             <div>
               <div className="mb-1 flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ink-500">版面宽度</span>
-                <span className="text-[10px] text-ink-400">全局默认</span>
+                <span className="text-[11px] font-medium text-ink-500">{t('版面宽度', 'Page Width')}</span>
+                <span className="text-[10px] text-ink-400">{t('全局默认', 'Global')}</span>
               </div>
               <div className="grid grid-cols-3 gap-1 rounded-lg bg-paper-deep p-0.5">
                 {(
                   [
-                    { id: 'narrow' as ReadingWidth, label: '窄栏' },
-                    { id: 'standard' as ReadingWidth, label: '标准' },
-                    { id: 'wide' as ReadingWidth, label: '宽屏' },
+                    { id: 'narrow' as ReadingWidth, label: t('窄栏', 'Narrow') },
+                    { id: 'standard' as ReadingWidth, label: t('标准', 'Standard') },
+                    { id: 'wide' as ReadingWidth, label: t('宽屏', 'Wide') },
                   ] as const
                 ).map((opt) => (
                   <button
@@ -3448,36 +3673,74 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-0.5">
-              <span className="text-[11.5px] text-ink-700">专注写作模式</span>
+            {!peek ? (
+              <div className="flex items-center justify-between pt-0.5">
+                <span className="text-[11.5px] text-ink-700">{t('专注写作模式', 'Focus Mode')}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFocusMode((v) => !v);
+                    setDocMoreOpen(false);
+                  }}
+                  className={cn(
+                    'press h-5 rounded-md px-2 text-[11px] font-medium transition-colors',
+                    focusMode ? 'bg-accent-50 text-accent-700' : 'bg-paper-deep text-ink-500 hover:text-ink-800',
+                  )}
+                >
+                  {focusMode ? t('已开启', 'On') : t('开启', 'Off')}
+                </button>
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-between">
+              <span className="text-[11.5px] text-ink-700">{t('打字机居中滚动', 'Typewriter Scroll')}</span>
               <button
                 type="button"
                 onClick={() => {
-                  setFocusMode((v) => !v);
+                  toggleTypewriterMode();
                   setDocMoreOpen(false);
                 }}
                 className={cn(
                   'press h-5 rounded-md px-2 text-[11px] font-medium transition-colors',
-                  focusMode ? 'bg-accent-50 text-accent-700' : 'bg-paper-deep text-ink-500 hover:text-ink-800',
+                  typewriterMode ? 'bg-accent-50 text-accent-700' : 'bg-paper-deep text-ink-500 hover:text-ink-800',
                 )}
               >
-                {focusMode ? '已开启' : '开启'}
+                {typewriterMode ? t('已开启', 'On') : t('开启', 'Off')}
               </button>
             </div>
 
             <div className="flex items-center justify-between">
-              <span className="text-[11.5px] text-ink-700">顶部格式工具栏</span>
+              <span className="text-[11.5px] text-ink-700">{t('Markdown 源码模式', 'Markdown Source')}</span>
               <button
                 type="button"
-                onClick={() => setShowFormatBar((v) => !v)}
+                onClick={() => {
+                  toggleSourceMode();
+                  setDocMoreOpen(false);
+                }}
                 className={cn(
                   'press h-5 rounded-md px-2 text-[11px] font-medium transition-colors',
-                  showFormatBar ? 'bg-accent-50 text-accent-700' : 'bg-paper-deep text-ink-500 hover:text-ink-800',
+                  sourceMode ? 'bg-accent-50 text-accent-700' : 'bg-paper-deep text-ink-500 hover:text-ink-800',
                 )}
               >
-                {showFormatBar ? '显示中' : '已隐藏'}
+                {sourceMode ? t('退出源码', 'Exit') : t('切换', 'Toggle')}
               </button>
             </div>
+
+            {!peek ? (
+              <div className="flex items-center justify-between">
+                <span className="text-[11.5px] text-ink-700">{t('顶部格式工具栏', 'Format Toolbar')}</span>
+                <button
+                  type="button"
+                  onClick={() => setShowFormatBar((v) => !v)}
+                  className={cn(
+                    'press h-5 rounded-md px-2 text-[11px] font-medium transition-colors',
+                    showFormatBar ? 'bg-accent-50 text-accent-700' : 'bg-paper-deep text-ink-500 hover:text-ink-800',
+                  )}
+                >
+                  {showFormatBar ? t('显示中', 'Shown') : t('已隐藏', 'Hidden')}
+                </button>
+              </div>
+            ) : null}
 
             <button
               type="button"
@@ -3505,7 +3768,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
           >
             <Icon name="list" className="h-3.5 w-3.5 text-ink-400" />
-            <span>目录与反向链接</span>
+            <span>{t('目录与反向链接', 'Outline & Backlinks')}</span>
           </button>
           <button
             type="button"
@@ -3513,17 +3776,92 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             onClick={() => {
               setDocMoreOpen(false);
               saveRef.current();
-              actions.setEditorMode('peek');
+              actions.setEditorMode(peek ? 'full' : 'peek');
             }}
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
           >
-            <Icon name="columns" className="h-3.5 w-3.5 text-ink-400" />
-            <span>转为右侧伴随预览</span>
+            <Icon name={peek ? 'expand' : 'columns'} className="h-3.5 w-3.5 text-ink-400" />
+            <span>{peek ? '整页展开编辑' : '转为右侧伴随预览'}</span>
           </button>
 
           <div className="my-1 h-px bg-line-soft" />
 
           {/* 3. 整理与流转 */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              saveRef.current();
+              void (async () => {
+                const latestCard = selectCard(state.db, cardId);
+                if (!latestCard || !isNoteCard(latestCard)) return;
+                actions.issueToast('正在从当前笔记提炼记忆卡…');
+                const res = await generateFlashcardsFromCard(
+                  latestCard,
+                  state.db.prefs.ai ?? DEFAULT_AI_PREFS,
+                  { maxCards: 6 },
+                );
+                actions.createFlashcardDeckFromDrafts({
+                  title: `${cardLabel(latestCard).slice(0, 20)} · 记忆卡`,
+                  cards: res.cards,
+                  libraryId: latestCard.libraryId,
+                  sourceCardId: latestCard.id,
+                  model: res.usedRemote ? (state.db.prefs.ai?.model || 'remote') : 'local-flashcard',
+                  openReview: true,
+                });
+              })();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-accent-700"
+          >
+            <Icon name="flip" className="h-3.5 w-3.5 text-jade-600" />
+            <span>AI 生成复习抽认卡</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              setHistoryOpen(true);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="clock" className="h-3.5 w-3.5 text-ink-400" />
+            <span>版本历史与对比…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              window.dispatchEvent(
+                new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                  detail: { mode: 'insert', targetCardId: cardId, libraryId: card.libraryId, folderId: card.folderId ?? null },
+                }),
+              );
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
+            <span>插入笔记模板…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setDocMoreOpen(false);
+              saveRef.current();
+              window.dispatchEvent(
+                new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                  detail: { saveFromCardId: cardId },
+                }),
+              );
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+          >
+            <Icon name="file" className="h-3.5 w-3.5 text-ink-400" />
+            <span>存为自定义模板…</span>
+          </button>
           <button
             type="button"
             role="menuitem"
@@ -3628,11 +3966,9 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
   );
 
   return (
-    <div
+    <section
       ref={overlayRef}
-      role="dialog"
-      aria-modal={peek ? undefined : true}
-      aria-label={peek ? '伴随式文档编辑器' : '文档编辑器'}
+      aria-label={peek ? t('伴随式文档编辑器', 'Side-peek Document Editor') : t('文档编辑器', 'Document Editor')}
       data-doc-editor="true"
       onFocusCapture={() => setEditorFocused(true)}
       onBlurCapture={(event) => {
@@ -3644,9 +3980,9 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         '@container absolute inset-0 flex flex-col overflow-hidden bg-surface',
       )}
     >
-      {/* 方案 A：沉浸文档页不向全局顶栏注入控件；若格式栏隐藏或处于专注模式，在右上角保留轻浮标 */}
+      {/* 轻量顶部浮标（默认隐藏重型格式工具栏，保留高频查找 / AI 写作 / 导出 / •••） */}
       {compactToolbarHidden ? (
-        <div className="absolute right-4 top-3 z-30 flex items-center gap-1 rounded-lg border border-line bg-surface/90 p-0.5 shadow-card backdrop-blur">
+        <div className="absolute right-4 top-3 z-30 flex items-center gap-0.5 rounded-lg border border-line bg-surface/92 p-0.5 shadow-card backdrop-blur">
           {focusMode ? (
             <button
               type="button"
@@ -3658,29 +3994,70 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               <span>退出专注</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => setShowFormatBar(true)}
-              title="展开顶部格式工具栏"
-              className="press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-ink-600 hover:bg-paper-deep hover:text-ink-950"
-            >
-              <Icon name="edit" className="h-3.5 w-3.5" />
-              <span>工具栏</span>
-            </button>
+            <>
+              <button
+                type="button"
+                aria-label="文档内查找与替换 (Ctrl+F / Ctrl+H)"
+                title={`文档内查找与替换 (${modShortcut('F')} / ${modShortcut('H')})`}
+                onMouseDown={keepEditorSelection}
+                onClick={() => {
+                  setDocFindOpen((v) => !v);
+                  window.setTimeout(() => docFindInputRef.current?.focus(), 20);
+                }}
+                className={cn(
+                  'press grid h-6 w-6 place-items-center rounded-md transition-colors',
+                  docFindOpen
+                    ? 'bg-accent-50 text-accent-700'
+                    : 'text-ink-500 hover:bg-black/[0.06] hover:text-ink-950',
+                )}
+              >
+                <Icon name="search" className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label={hasTextSelection ? 'AI 改写选中文本' : '文档内联 AI 写作'}
+                aria-expanded={inlineAiOpen}
+                title={`${hasTextSelection ? 'AI 改写选中文本' : '文档内联 AI 写作'} (${modShiftShortcut('J')})`}
+                data-doc-inline-ai-btn="true"
+                onMouseDown={keepEditorSelection}
+                onClick={openInlineAi}
+                className={cn(
+                  'press inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                  inlineAiOpen
+                    ? 'bg-ink-900 text-white'
+                    : 'text-ink-600 hover:bg-black/[0.06] hover:text-accent-700',
+                )}
+              >
+                <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
+                <span>{hasTextSelection ? t('改写', 'Rewrite') : t('AI 写作', 'AI Write')}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="导出 / 分享 / 打印"
+                title="导出 / 分享 / 打印…"
+                onClick={() => {
+                  saveRef.current();
+                  actions.openShare({ cardId });
+                }}
+                className="press grid h-6 w-6 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-950"
+              >
+                <Icon name="share" className="h-3.5 w-3.5" />
+              </button>
+            </>
           )}
           {renderDocMoreMenu()}
         </div>
       ) : null}
 
-      {/* 桌面端页内格式工具栏（可隐藏或进入专注模式收起） */}
+      {/* 桌面端页内格式工具栏（默认轻量化隐藏，可在 ••• 内随时展开；查找/AI 激活时自动呈出浮条） */}
       <div
         ref={dockRef}
         className={cn(
           'relative z-30 shrink-0 border-b border-line-soft bg-paper/55',
-          compactToolbarHidden && 'hidden',
+          compactToolbarHidden && !docFindOpen && !inlineAiOpen && 'hidden',
         )}
       >
-        <div className="flex h-9 items-center gap-0.5 px-2 @[420px]:px-2.5">
+        <div className={cn('flex h-9 items-center gap-0.5 px-2 @[420px]:px-2.5', compactToolbarHidden && 'hidden')}>
           {/* 撤销 / 重做 */}
           <button
             type="button"
@@ -3971,8 +4348,8 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             ) : null}
             <button
               type="button"
-              aria-label="文档内查找 (Ctrl+F)"
-              title={`文档内查找 (${modShortcut('F')})`}
+              aria-label="文档内查找与替换 (Ctrl+F / Ctrl+H)"
+              title={`文档内查找与替换 (${modShortcut('F')} / ${modShortcut('H')})`}
               onMouseDown={keepEditorSelection}
               onClick={() => {
                 setDocFindOpen((v) => !v);
@@ -4005,68 +4382,149 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               )}
             >
               <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
-              <span>{hasTextSelection ? '改写' : peek ? 'AI' : <><span className="@[500px]:hidden">AI</span><span className="hidden @[500px]:inline">AI 写作</span></>}</span>
+              <span>{hasTextSelection ? t('改写', 'Rewrite') : peek ? 'AI' : <><span className="@[500px]:hidden">AI</span><span className="hidden @[500px]:inline">{t('AI 写作', 'AI Write')}</span></>}</span>
             </button>
-            {!peek && !compactToolbarHidden ? renderDocMoreMenu() : null}
+            {!compactToolbarHidden ? renderDocMoreMenu() : null}
           </div>
         </div>
 
-        {/* 文档内查找浮条（Ctrl/⌘+F） */}
+        {/* 文档内查找与替换浮条（Ctrl/⌘+F、Ctrl/⌘+H） */}
         {docFindOpen ? (
-          <div className="flex items-center gap-2 border-t border-line-soft bg-paper/90 px-4 py-1.5 text-[12px]">
-            <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-            <input
-              ref={docFindInputRef}
-              value={docFindQuery}
-              onChange={(e) => {
-                setDocFindQuery(e.target.value);
-                setDocFindIdx(0);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  jumpToDocFindMatch(e.shiftKey ? docFindIdx - 1 : docFindIdx + 1);
-                } else if (e.key === 'Escape') {
-                  e.stopPropagation();
-                  setDocFindOpen(false);
-                }
-              }}
-              placeholder="在当前卡片中查找（Enter 跳下一处）…"
-              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink-900 outline-none placeholder:text-ink-400"
-            />
-            {docFindQuery.trim() ? (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-400">
-                {docFindMatches.length > 0
-                  ? `${Math.min(docFindIdx + 1, docFindMatches.length)}/${docFindMatches.length}`
-                  : '0 匹配'}
-              </span>
+          <div className="border-t border-line-soft bg-paper/95 px-4 py-1.5 text-[12px]">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setDocReplaceOpen((v) => !v)}
+                aria-label="展开替换"
+                title="展开 / 收起替换栏"
+                className="press grid h-6 w-5 shrink-0 place-items-center rounded text-ink-400 hover:bg-black/[0.06] hover:text-ink-800"
+              >
+                <Icon name={docReplaceOpen ? 'chevronDown' : 'chevronRight'} className="h-3.5 w-3.5" />
+              </button>
+              <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+              <input
+                ref={docFindInputRef}
+                value={docFindQuery}
+                onChange={(e) => {
+                  setDocFindQuery(e.target.value);
+                  setDocFindIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    jumpToDocFindMatch(e.shiftKey ? docFindIdx - 1 : docFindIdx + 1);
+                  } else if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setDocFindOpen(false);
+                  }
+                }}
+                placeholder="在当前卡片中查找（Enter 跳下一处）…"
+                className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink-900 outline-none placeholder:text-ink-400"
+              />
+              <button
+                type="button"
+                title="区分大小写"
+                onClick={() => {
+                  setDocFindCaseSensitive((v) => !v);
+                  setDocFindIdx(0);
+                }}
+                className={cn(
+                  'press h-5 rounded px-1.5 font-mono text-[10.5px] font-semibold transition-colors',
+                  docFindCaseSensitive
+                    ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200'
+                    : 'text-ink-400 hover:bg-black/[0.06] hover:text-ink-800',
+                )}
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                title="使用正则表达式"
+                onClick={() => {
+                  setDocFindRegex((v) => !v);
+                  setDocFindIdx(0);
+                }}
+                className={cn(
+                  'press h-5 rounded px-1.5 font-mono text-[10.5px] font-semibold transition-colors',
+                  docFindRegex
+                    ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200'
+                    : 'text-ink-400 hover:bg-black/[0.06] hover:text-ink-800',
+                )}
+              >
+                .*
+              </button>
+              {docFindQuery ? (
+                <span className={cn('shrink-0 font-mono text-[11px] tabular-nums', docFindResult.error ? 'text-rose-600' : 'text-ink-400')}>
+                  {docFindResult.error
+                    ? '正则有误'
+                    : docFindMatches.length > 0
+                      ? `${Math.min(docFindIdx + 1, docFindMatches.length)}/${docFindMatches.length}`
+                      : '0 匹配'}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                disabled={docFindMatches.length === 0}
+                onClick={() => jumpToDocFindMatch(docFindIdx - 1)}
+                aria-label="上一处匹配"
+                className="press grid h-6 w-6 place-items-center rounded text-ink-600 hover:bg-black/[0.06] disabled:opacity-30"
+              >
+                <Icon name="chevronLeft" className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={docFindMatches.length === 0}
+                onClick={() => jumpToDocFindMatch(docFindIdx + 1)}
+                aria-label="下一处匹配"
+                className="press grid h-6 w-6 place-items-center rounded text-ink-600 hover:bg-black/[0.06] disabled:opacity-30"
+              >
+                <Icon name="chevronRight" className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocFindOpen(false)}
+                aria-label="关闭文档内查找"
+                className="press grid h-6 w-6 place-items-center rounded text-ink-400 hover:bg-black/[0.06] hover:text-ink-900"
+              >
+                <Icon name="close" className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {docReplaceOpen ? (
+              <div className="mt-1.5 flex items-center gap-1.5 pl-6">
+                <Icon name="swap" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+                <input
+                  value={docReplaceValue}
+                  onChange={(e) => setDocReplaceValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleDocReplace(e.shiftKey);
+                    } else if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      setDocFindOpen(false);
+                    }
+                  }}
+                  placeholder="替换为…（Enter 替换当前，Shift+Enter 全部替换）"
+                  className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-0.5 text-[12px] text-ink-900 outline-none focus:border-accent-500"
+                />
+                <button
+                  type="button"
+                  disabled={docFindMatches.length === 0 || Boolean(docFindResult.error)}
+                  onClick={() => handleDocReplace(false)}
+                  className="press h-6 shrink-0 rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-ink-700 hover:border-accent-400 hover:text-accent-700 disabled:opacity-40"
+                >
+                  替换
+                </button>
+                <button
+                  type="button"
+                  disabled={docFindMatches.length === 0 || Boolean(docFindResult.error)}
+                  onClick={() => handleDocReplace(true)}
+                  className="press h-6 shrink-0 rounded-md bg-ink-900 px-2 text-[11px] font-medium text-white hover:bg-ink-800 disabled:opacity-40"
+                >
+                  全部替换
+                </button>
+              </div>
             ) : null}
-            <button
-              type="button"
-              disabled={docFindMatches.length === 0}
-              onClick={() => jumpToDocFindMatch(docFindIdx - 1)}
-              aria-label="上一处匹配"
-              className="press grid h-6 w-6 place-items-center rounded text-ink-600 hover:bg-black/[0.06] disabled:opacity-30"
-            >
-              <Icon name="chevronLeft" className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={docFindMatches.length === 0}
-              onClick={() => jumpToDocFindMatch(docFindIdx + 1)}
-              aria-label="下一处匹配"
-              className="press grid h-6 w-6 place-items-center rounded text-ink-600 hover:bg-black/[0.06] disabled:opacity-30"
-            >
-              <Icon name="chevronRight" className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setDocFindOpen(false)}
-              aria-label="关闭文档内查找"
-              className="press grid h-6 w-6 place-items-center rounded text-ink-400 hover:bg-black/[0.06] hover:text-ink-900"
-            >
-              <Icon name="close" className="h-3.5 w-3.5" />
-            </button>
           </div>
         ) : null}
 
@@ -4122,9 +4580,14 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         />
       ) : null}
 
-      {/* 白纸滚动区：max-w 720，桌面流畅滚动 */}
+      {/* 白纸滚动区：max-w 720，桌面流畅滚动；支持 Markdown 源码模式与打字机居中模式 */}
       <div
-        className="min-h-0 flex-1 overflow-y-auto pb-16"
+        ref={scrollContainerRef}
+        className={cn(
+          'min-h-0 flex-1 overflow-y-auto',
+          typewriterMode && !sourceMode ? 'pb-[42vh]' : 'pb-16',
+          focusMode && typewriterMode && !sourceMode && 'lumir-typewriter-focus',
+        )}
         onScroll={syncImageHandle}
         onPointerDown={handleEditorPointerDown}
         onPointerMove={handleEditorPointerMove}
@@ -4135,6 +4598,30 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
         onClickCapture={handleEditorClickCapture}
         onDoubleClick={handleEditorDoubleClick}
       >
+        {sourceMode ? (
+          <div
+            style={peek ? undefined : { maxWidth: 'var(--lumir-reading-max-w, 780px)' }}
+            className={cn('mx-auto flex h-full w-full flex-col gap-2.5', peek ? 'px-5 pt-4' : 'px-10 pt-14')}
+          >
+            <div className="flex items-center justify-between rounded-lg border border-accent-200 bg-accent-50/60 px-3 py-1.5 text-[11.5px] text-accent-800">
+              <span>{t(`Markdown 源码模式 · 按 ${modShortcut('/')} 或点击右侧按钮返回所见即所得`, `Markdown Source · Press ${modShortcut('/')} or click Apply to return`)}</span>
+              <button
+                type="button"
+                onClick={toggleSourceMode}
+                className="press rounded-md bg-accent-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-accent-700"
+              >
+                {t('应用并返回', 'Apply & Return')}
+              </button>
+            </div>
+            <textarea
+              value={sourceDraft}
+              onChange={(e) => setSourceDraft(e.target.value)}
+              spellCheck={false}
+              aria-label="Markdown 源码编辑器"
+              className="min-h-[60vh] flex-1 resize-none rounded-xl border border-line bg-surface p-4 font-mono text-[13.5px] leading-7 text-ink-900 outline-none focus:border-accent-500"
+            />
+          </div>
+        ) : (
         <div
           style={peek ? undefined : { maxWidth: 'var(--lumir-reading-max-w, 740px)' }}
           className={cn(
@@ -4142,8 +4629,104 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             peek ? 'max-w-[720px] px-6 pt-5' : 'px-10 pt-8',
           )}
         >
-          {/* Notion 风格自适应多行大标题（含公式时非编辑态自动 KaTeX 渲染，点击即回退源码编辑） */}
+          {/* Notion 风格页面封面（已设置时展示） */}
+          <DocPageCover card={card} compact={peek} />
+
+          {/* Notion 风格自适应多行大标题（含图标/封面/属性悬停条与公式非编辑态 KaTeX 渲染） */}
           <div className="group/title relative">
+            <DocPageMetaActions
+              card={card}
+              library={homeLibrary}
+              showProps={showPropsPanel}
+              onToggleProps={() => setShowPropsPanel((v) => !v)}
+              extraActions={
+                !peek ? (
+                  <div ref={stylePopoverRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStylePopoverOpen((prev) => !prev);
+                        setDocMoreOpen(false);
+                      }}
+                      aria-expanded={stylePopoverOpen}
+                      title="就地调整本篇标题对齐与墨色"
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-paper-deep hover:text-ink-800',
+                        stylePopoverOpen ? 'bg-accent-50 text-accent-700' : 'text-ink-400',
+                      )}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: titleColorObj.swatch }}
+                      />
+                      <span>样式</span>
+                    </button>
+
+                    {stylePopoverOpen ? (
+                      <div className="animate-pop-in absolute left-0 top-full z-50 mt-1.5 w-56 space-y-3 rounded-xl border border-line bg-surface p-3 text-[12px] shadow-popover">
+                        <div>
+                          <p className="mb-1.5 text-[11px] font-medium text-ink-400">本篇标题对齐</p>
+                          <div className="grid grid-cols-2 gap-1 rounded-lg bg-paper-deep p-0.5">
+                            {(
+                              [
+                                { id: 'left', label: '左对齐' },
+                                { id: 'center', label: '居中' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => actions.setCardTitleStyle(cardId, { titleAlign: opt.id })}
+                                className={cn(
+                                  'h-[26px] rounded-md transition-colors',
+                                  effectiveTitleAlign === opt.id
+                                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                                    : 'text-ink-500 hover:text-ink-800',
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <p className="mb-1.5 text-[11px] font-medium text-ink-400">本篇标题墨色</p>
+                          <div className="flex items-center justify-between gap-1.5 px-0.5">
+                            {DOC_TITLE_COLOR_META.map((col) => (
+                              <button
+                                key={col.id}
+                                type="button"
+                                title={col.label}
+                                aria-label={`标题颜色：${col.label}`}
+                                onClick={() => actions.setCardTitleStyle(cardId, { titleColor: col.id })}
+                                style={{ backgroundColor: col.swatch }}
+                                className={cn(
+                                  'h-6 w-6 rounded-full transition-transform hover:scale-110',
+                                  titleColorId === col.id && 'ring-2 ring-accent-500 ring-offset-2 ring-offset-surface',
+                                )}
+                              />
+                            ))}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStylePopoverOpen(false);
+                            actions.openSettingsSection('general');
+                          }}
+                          className="flex w-full items-center justify-between border-t border-line-soft pt-2 text-[11px] font-medium text-ink-500 hover:text-accent-700"
+                        >
+                          <span>全局默认标题样式</span>
+                          <Icon name="chevronRight" className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null
+              }
+            />
             {!titleEditing && hasMathSyntax(title) ? (
               <div
                 role="button"
@@ -4213,103 +4796,12 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                 )}
               />
             )}
-            {!peek ? (
-              <div
-                ref={stylePopoverRef}
-                className={cn(
-                  'absolute -top-7 z-30',
-                  isTitleCentered ? 'left-1/2 -translate-x-1/2' : 'left-0',
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStylePopoverOpen((prev) => !prev);
-                    setDocMoreOpen(false);
-                  }}
-                  aria-expanded={stylePopoverOpen}
-                  title="就地调整本篇标题对齐与墨色"
-                  className={cn(
-                    'press inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-md bg-paper-deep px-2 text-[11px] text-ink-500 transition-opacity hover:text-ink-950',
-                    stylePopoverOpen ? 'opacity-100 ring-1 ring-accent-200 text-ink-900' : 'opacity-0 group-hover/title:opacity-100',
-                  )}
-                >
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: titleColorObj.swatch }}
-                  />
-                  <span>标题样式 · {isTitleCentered ? '居中' : '左对齐'}</span>
-                </button>
-
-                {stylePopoverOpen ? (
-                  <div
-                    className={cn(
-                      'animate-pop-in absolute top-full z-50 mt-1.5 w-56 space-y-3 rounded-xl border border-line bg-surface p-3 text-[12px] shadow-popover',
-                      isTitleCentered ? 'left-1/2 -translate-x-1/2' : 'left-0',
-                    )}
-                  >
-                    <div>
-                      <p className="mb-1.5 text-[11px] font-medium text-ink-400">本篇标题对齐</p>
-                      <div className="grid grid-cols-2 gap-1 rounded-lg bg-paper-deep p-0.5">
-                        {(
-                          [
-                            { id: 'left', label: '左对齐' },
-                            { id: 'center', label: '居中' },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => actions.setCardTitleStyle(cardId, { titleAlign: opt.id })}
-                            className={cn(
-                              'h-[26px] rounded-md transition-colors',
-                              effectiveTitleAlign === opt.id
-                                ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                                : 'text-ink-500 hover:text-ink-800',
-                            )}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div>
-                      <p className="mb-1.5 text-[11px] font-medium text-ink-400">本篇标题墨色</p>
-                      <div className="flex items-center justify-between gap-1.5 px-0.5">
-                        {DOC_TITLE_COLOR_META.map((col) => (
-                          <button
-                            key={col.id}
-                            type="button"
-                            title={col.label}
-                            aria-label={`标题颜色：${col.label}`}
-                            onClick={() => actions.setCardTitleStyle(cardId, { titleColor: col.id })}
-                            style={{ backgroundColor: col.swatch }}
-                            className={cn(
-                              'h-6 w-6 rounded-full transition-transform hover:scale-110',
-                              titleColorId === col.id && 'ring-2 ring-accent-500 ring-offset-2 ring-offset-surface',
-                            )}
-                          />
-                        ))}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStylePopoverOpen(false);
-                        actions.openSettingsSection('general');
-                      }}
-                      className="flex w-full items-center justify-between border-t border-line-soft pt-2 text-[11px] font-medium text-ink-500 hover:text-accent-700"
-                    >
-                      <span>全局默认标题样式</span>
-                      <Icon name="chevronRight" className="h-3 w-3" />
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
           </div>
+
+          {/* Notion 级结构化页面属性与 Obsidian 别名面板 */}
+          {(!focusMode || peek) && showPropsPanel ? (
+            <DocPropertiesPanel card={card} library={homeLibrary} />
+          ) : null}
 
           {/* 极淡单行微元信息（专注写作模式自动隐藏；点击视图/反链统一在右侧伴随栏查看） */}
           {!focusMode || peek ? (
@@ -4383,7 +4875,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     const rect = event.currentTarget.getBoundingClientRect();
                     actions.openLibraryPopover(cardId, rect.left, rect.bottom + 6);
                   }}
-                  aria-label={`切换主库，当前主库：${homeLibrary?.isSystem ? '待归库' : (homeLibrary?.title ?? '待归库')}`}
+                  aria-label={`切换主库，当前主库：${homeLibrary?.isSystem ? '收集箱' : (homeLibrary?.title ?? '收集箱')}`}
                   title="点击切换这张卡的主库或文件夹归属"
                   className="press inline-flex h-6 min-w-0 max-w-[160px] items-center gap-1 rounded-md px-1 text-micro font-medium text-ink-500 hover:bg-black/[0.05] hover:text-ink-900"
                 >
@@ -4391,7 +4883,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     {homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥')}
                   </span>
                   <span className="truncate">
-                    {homeLibrary?.isSystem ? '待归库' : (homeLibrary?.title ?? '待归库')}
+                    {homeLibrary?.isSystem ? '收集箱' : (homeLibrary?.title ?? '收集箱')}
                   </span>
                   <Icon name="chevronDown" className="h-3 w-3 shrink-0 opacity-60" />
                 </button>
@@ -4432,7 +4924,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               )}
             >
               <Icon name="link" className="h-3 w-3 shrink-0 opacity-80" />
-              <span>反向链接</span>
+              <span>{t('反向链接', 'Backlinks')}</span>
               {backlinkCount > 0 ? (
                 <span className="font-mono text-[10px] tabular-nums opacity-80">{backlinkCount}</span>
               ) : null}
@@ -4483,18 +4975,6 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     <Icon name="list" className="h-3.5 w-3.5" />
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  aria-label="分享 / 导出"
-                  title="分享 / 导出"
-                  onClick={() => {
-                    saveRef.current();
-                    actions.openShare({ cardId });
-                  }}
-                  className="press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.05] hover:text-ink-800"
-                >
-                  <Icon name="share" className="h-3.5 w-3.5" />
-                </button>
                 {menu === 'outline' ? (
                   <div
                     role="menu"
@@ -4625,7 +5105,7 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
               </button>
             ))}
             {headingAnchors
-              .filter((anchor) => anchor.collapsed)
+              .filter((anchor) => anchor.collapsed && anchor.blockId !== hoveredHeading?.blockId)
               .map((anchor) => (
                 <button
                   key={`badge-${anchor.blockId}`}
@@ -4685,12 +5165,20 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                 const q = query.trim().toLowerCase();
                 const insertAfter = (blocks: EditorPartialBlock[]) => {
                   const pos = editor.getTextCursorPosition();
-                  editor.insertBlocks(blocks as never, pos.block, 'after');
+                  if (isBlankParagraph(pos.block) && blocks.length > 0) {
+                    editor.replaceBlocks([pos.block], blocks as never);
+                  } else {
+                    editor.insertBlocks(blocks as never, pos.block, 'after');
+                  }
                   scheduleSave();
                 };
-                const replaceCurrent = (type: string, props?: Record<string, unknown>) => {
+                const replaceCurrent = (type: string, props?: Record<string, unknown>, content?: string) => {
                   const pos = editor.getTextCursorPosition();
-                  editor.updateBlock(pos.block, { type, ...(props ? { props } : {}) } as never);
+                  editor.updateBlock(pos.block, {
+                    type,
+                    ...(props ? { props } : {}),
+                    ...(content !== undefined ? { content } : {}),
+                  } as never);
                   scheduleSave();
                 };
                 const today = todayKey();
@@ -4717,6 +5205,13 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     onItemClick: () => replaceCurrent('heading', { level: 3 }),
                   },
                   {
+                    title: '折叠列表 Toggle',
+                    subtext: 'Notion 风格可折叠嵌套块（子内容收起隐藏）',
+                    group: '常用块',
+                    kw: 'toggle collapse fold 折叠 展开 抽屉',
+                    onItemClick: () => replaceCurrent('toggleListItem'),
+                  },
+                  {
                     title: '待办清单 To-do',
                     subtext: '可勾选任务项',
                     group: '常用块',
@@ -4724,22 +5219,71 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     onItemClick: () => replaceCurrent('checkListItem'),
                   },
                   {
-                    title: '高亮块 Callout',
-                    subtext: '醒目摘要与关键结论',
+                    title: '无序列表 Bullet List',
+                    subtext: '项目符号列表',
                     group: '常用块',
-                    kw: 'callout highlight 高亮 提示 摘要',
-                    onItemClick: () => replaceCurrent('callout', { tone: 'amber' }),
+                    kw: 'bullet list ul 列表 无序',
+                    onItemClick: () => replaceCurrent('bulletListItem'),
+                  },
+                  {
+                    title: '有序列表 Numbered List',
+                    subtext: '自动递增编号列表',
+                    group: '常用块',
+                    kw: 'numbered list ol 有序 编号',
+                    onItemClick: () => replaceCurrent('numberedListItem'),
+                  },
+                  {
+                    title: '高亮块 Callout · 信息',
+                    subtext: 'ℹ️ 信息与要点框（点击左侧图标切换 6 种 GFM 预设）',
+                    group: '常用块',
+                    kw: 'callout info note highlight 高亮 提示 信息 摘要',
+                    onItemClick: () => replaceCurrent('callout', { tone: 'accent', icon: 'info' }),
+                  },
+                  {
+                    title: '高亮块 Callout · 提示 Tip',
+                    subtext: '💡 最佳实践与技巧',
+                    group: '常用块',
+                    kw: 'callout tip jade 提示 技巧',
+                    onItemClick: () => replaceCurrent('callout', { tone: 'jade', icon: 'tip' }),
+                  },
+                  {
+                    title: '高亮块 Callout · 警告 Warning',
+                    subtext: '⚠️ 风险边界与注意事项',
+                    group: '常用块',
+                    kw: 'callout warning amber 警告 风险 注意',
+                    onItemClick: () => replaceCurrent('callout', { tone: 'amber', icon: 'warning' }),
                   },
                   {
                     title: '状态胶囊 Status',
                     subtext: '标记推进中 / 已验证 / 阻塞',
                     group: '常用块',
                     kw: 'status badge 状态 胶囊',
-                    onItemClick: () => replaceCurrent('status', { tone: 'jade', label: '推进中' }),
+                    onItemClick: () => replaceCurrent('status', { tone: 'jade' }, '推进中'),
+                  },
+                  {
+                    title: 'Mermaid 流程图 / 时序图',
+                    subtext: '离线实时渲染 flowchart / sequence / pie / state / mindmap',
+                    group: '常用块',
+                    kw: 'mermaid diagram chart flowchart sequence 图表 流程图 时序图 饼图',
+                    onItemClick: () =>
+                      insertAfter([
+                        {
+                          type: 'codeBlock',
+                          props: { language: 'mermaid' },
+                          content: 'flowchart LR\n  A[问题定义] --> B[核心方案]\n  B --> C[验证结论]',
+                        } as never,
+                      ]),
+                  },
+                  {
+                    title: '页面目录 Table of Contents',
+                    subtext: '动态生成本文全部标题的可点击目录',
+                    group: '常用块',
+                    kw: 'toc outline contents 目录 大纲',
+                    onItemClick: () => insertAfter([{ type: 'toc' } as never]),
                   },
                   {
                     title: '代码块 Code',
-                    subtext: '等宽代码片段',
+                    subtext: '等宽代码片段（支持一键复制与换行）',
                     group: '常用块',
                     kw: 'code block 代码',
                     onItemClick: () => replaceCurrent('codeBlock', { language: 'typescript' }),
@@ -4770,6 +5314,13 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     group: '常用块',
                     kw: 'quote blockquote 引用',
                     onItemClick: () => replaceCurrent('quote'),
+                  },
+                  {
+                    title: '分割线 Divider',
+                    subtext: '插入水平视觉分隔线',
+                    group: '常用块',
+                    kw: 'divider hr line 分割线 分隔',
+                    onItemClick: () => insertAfter([{ type: 'divider' } as never]),
                   },
                   {
                     title: '数学公式 Math ($$)',
@@ -5111,10 +5662,85 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                 }}
               />
             ))}
+
+            {/* Obsidian 风格行内 #标签 实时联想（遇 # 空格或 ## 自动让路给标题） */}
+            <SuggestionMenuController
+              triggerCharacter="#"
+              floatingUIOptions={SUGGESTION_FLOATING_OPTIONS}
+              getItems={async (query): Promise<DefaultReactSuggestionItem[]> => {
+                if (query.startsWith('#') || query.startsWith(' ') || /\s/.test(query)) return [];
+                const q = query.trim().toLowerCase();
+                const allTags = selectTagCounts(state.db);
+                const matched = allTags
+                  .filter((entry) => (!q ? true : entry.tag.toLowerCase().includes(q)))
+                  .slice(0, 10);
+                const items: DefaultReactSuggestionItem[] = matched.map((entry) => ({
+                  title: `#${entry.tag}`,
+                  subtext: `${entry.count} 张卡片`,
+                  group: '已有标签（支持 #父/子 嵌套）',
+                  onItemClick: () => {
+                    editor.insertInlineContent([`#${entry.tag} `]);
+                    scheduleSave();
+                  },
+                }));
+                if (q && !matched.some((e) => e.tag.toLowerCase() === q) && /^[\p{L}\p{N}_/-]{1,48}$/u.test(query.trim())) {
+                  items.push({
+                    title: `新建标签 #${query.trim()}`,
+                    subtext: '插入行内标签',
+                    group: '新建标签',
+                    onItemClick: () => {
+                      editor.insertInlineContent([`#${query.trim()} `]);
+                      scheduleSave();
+                    },
+                  });
+                }
+                return items;
+              }}
+            />
           </BlockNoteView>
           </SectionEditorContext.Provider>
           </div>
         </div>
+        )}
+
+        {/* Notion 级右侧悬浮极简目录标尺（宽屏整页文档且有 >=2 个二级以上标题时浮现） */}
+        {!peek && !focusMode && stats.outline.length >= 2 ? (
+          <aside
+            aria-label="页面快速目录"
+            className="group/toc fixed right-5 top-1/2 z-20 hidden -translate-y-1/2 xl:block"
+          >
+            <div className="flex flex-col items-end gap-1.5 rounded-xl py-2 pl-3 pr-1 transition-all">
+              {stats.outline.slice(1, 18).map((item, idx) => (
+                <button
+                  key={`${item.id ?? idx}`}
+                  type="button"
+                  title={item.text}
+                  onClick={() => {
+                    if (item.id) {
+                      const el = document.querySelector(`[data-id="${CSS.escape(item.id)}"]`);
+                      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }
+                  }}
+                  className="flex items-center gap-2 py-0.5 text-right"
+                >
+                  <span
+                    className={cn(
+                      'max-w-[168px] truncate rounded-md bg-surface/95 px-2 py-0.5 text-[11.5px] text-ink-700 opacity-0 shadow-xs ring-1 ring-line transition-opacity group-hover/toc:opacity-100 hover:text-accent-700',
+                    )}
+                  >
+                    {item.text}
+                  </span>
+                  <span
+                    className={cn(
+                      'block h-[2px] rounded-full bg-ink-300 transition-all group-hover/toc:bg-accent-500',
+                      item.level <= 2 ? 'w-4' : 'w-2.5',
+                    )}
+                  />
+                </button>
+              ))}
+            </div>
+          </aside>
+        ) : null}
       </div>
 
       {/* 划词浮动格式工具条（加粗 / 斜体 / 下划线 / 删除线 / 代码 / 高亮 / 外部超链接 / AI 改写） */}
@@ -5188,18 +5814,93 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                     </button>
                   ))}
                   <span className="mx-0.5 h-4 w-px bg-line-soft" aria-hidden="true" />
-                  <button
-                    type="button"
-                    title="荧光黄高亮"
-                    onClick={() => {
-                      editor.toggleStyles({ backgroundColor: 'yellow' });
-                      scheduleSave();
-                    }}
-                    className="press grid h-7 w-7 place-items-center rounded-md text-amber-600 hover:bg-amber-50"
-                    aria-label="高亮选中文字"
-                  >
-                    <Icon name="highlight" className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      title="文字颜色与背景高亮（Notion 色板）"
+                      onClick={() => setColorPickerOpen((v) => !v)}
+                      className={cn(
+                        'press grid h-7 w-7 place-items-center rounded-md text-amber-600 hover:bg-amber-50',
+                        colorPickerOpen && 'bg-amber-50 ring-1 ring-amber-400/50',
+                      )}
+                      aria-label="文字与背景高亮颜色"
+                    >
+                      <Icon name="highlight" className="h-3.5 w-3.5" />
+                    </button>
+                    {colorPickerOpen ? (
+                      <div
+                        onMouseDown={keepEditorSelection}
+                        className="absolute left-1/2 top-full z-[120] mt-1.5 w-52 -translate-x-1/2 rounded-xl border border-line bg-surface p-2 shadow-popover"
+                      >
+                        <p className="mb-1 text-[10.5px] font-medium text-ink-400">文字颜色</p>
+                        <div className="mb-2 grid grid-cols-5 gap-1">
+                          {(
+                            [
+                              { id: 'default', label: '默认', bg: '#14171b' },
+                              { id: 'gray', label: '石板灰', bg: '#64748b' },
+                              { id: 'red', label: '玫瑰红', bg: '#e11d48' },
+                              { id: 'orange', label: '暖橙', bg: '#ea580c' },
+                              { id: 'yellow', label: '琥珀', bg: '#ca8a04' },
+                              { id: 'green', label: '玉绿', bg: '#059669' },
+                              { id: 'blue', label: '冰川蓝', bg: '#0284c7' },
+                              { id: 'purple', label: '暮紫', bg: '#7c3aed' },
+                              { id: 'pink', label: '粉红', bg: '#db2777' },
+                              { id: 'brown', label: '焦糖棕', bg: '#92400e' },
+                            ] as const
+                          ).map((c) => (
+                            <button
+                              key={`tc-${c.id}`}
+                              type="button"
+                              title={c.label}
+                              onClick={() => {
+                                if (c.id === 'default') editor.removeStyles({ textColor: 'gray' } as never);
+                                else editor.addStyles({ textColor: c.id });
+                                scheduleSave();
+                                setColorPickerOpen(false);
+                              }}
+                              className="grid h-6 w-full place-items-center rounded border border-line text-[11px] font-bold hover:bg-paper-deep"
+                              style={{ color: c.bg }}
+                            >
+                              A
+                            </button>
+                          ))}
+                        </div>
+                        <p className="mb-1 text-[10.5px] font-medium text-ink-400">背景高亮</p>
+                        <div className="grid grid-cols-5 gap-1">
+                          {(
+                            [
+                              { id: 'default', label: '清除高亮', bg: 'transparent' },
+                              { id: 'yellow', label: '荧光黄', bg: '#fef08a' },
+                              { id: 'green', label: '玉绿底', bg: '#bbf7d0' },
+                              { id: 'blue', label: '冰蓝底', bg: '#bae6fd' },
+                              { id: 'red', label: '玫瑰底', bg: '#fecdd3' },
+                              { id: 'purple', label: '暮紫底', bg: '#e9d5ff' },
+                              { id: 'orange', label: '暖橙底', bg: '#fed7aa' },
+                              { id: 'pink', label: '樱粉底', bg: '#fbcfe8' },
+                              { id: 'gray', label: '浅灰底', bg: '#e2e8f0' },
+                              { id: 'brown', label: '暖米底', bg: '#fde68a' },
+                            ] as const
+                          ).map((c) => (
+                            <button
+                              key={`bg-${c.id}`}
+                              type="button"
+                              title={c.label}
+                              onClick={() => {
+                                if (c.id === 'default') editor.removeStyles({ backgroundColor: 'yellow' } as never);
+                                else editor.addStyles({ backgroundColor: c.id });
+                                scheduleSave();
+                                setColorPickerOpen(false);
+                              }}
+                              className="grid h-6 w-full place-items-center rounded border border-line text-[10px] text-ink-700 hover:scale-105"
+                              style={{ backgroundColor: c.bg }}
+                            >
+                              {c.id === 'default' ? '×' : ''}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
                   <button
                     type="button"
                     title="添加外部超链接"
@@ -5323,7 +6024,16 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
           onClose={() => setLightbox(null)}
         />
       ) : null}
-    </div>
+      {historyOpen ? (
+        <CardHistoryModal
+          cardId={cardId}
+          currentTitle={title}
+          currentMarkdown={sourceMode ? sourceDraft : markdownFromBlocks(getBlocks())}
+          onRestore={restoreCardFromSnapshot}
+          onClose={() => setHistoryOpen(false)}
+        />
+      ) : null}
+    </section>
   );
 }
 

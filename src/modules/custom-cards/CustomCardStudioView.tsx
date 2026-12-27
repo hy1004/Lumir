@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/app/store';
 import { Icon } from '@/components/Icon';
 import { Button, Chip, IconButton, Input, RangeSlider, cn } from '@/components/ui';
+import { useI18n } from '@/i18n';
 import {
   BUILTIN_CARD_TEMPLATES,
   CUSTOM_CARD_ICONS,
@@ -64,6 +65,7 @@ function nextUniqueKey(inputs: readonly FormulaInputField[]): string {
 
 export function CustomCardStudioView() {
   const { state, actions } = useApp();
+  const { t } = useI18n();
   const userTemplates = state.db.prefs.customCardTemplates ?? [];
 
   const [draft, setDraft] = useState<StudioDraft>(() => {
@@ -83,14 +85,30 @@ export function CustomCardStudioView() {
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // 当输入参数增删或范围变化时，同步修剪 previewState
+  useEffect(() => {
+    if (!importOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setImportOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [importOpen]);
+
+  // 当输入参数增删或范围变化时，同步修剪 previewState（防御编辑中清空数值产生的 NaN）
   useEffect(() => {
     setPreviewState((prev) => {
       const next: Record<string, number> = {};
       for (const field of draft.inputs) {
+        const safeMin = Number.isFinite(field.min) ? field.min : 0;
+        const safeMax = Number.isFinite(field.max) && field.max > safeMin ? field.max : safeMin + 100;
         const current = prev[field.key];
-        const base = typeof current === 'number' && Number.isFinite(current) ? current : field.defaultValue;
-        next[field.key] = Math.min(field.max, Math.max(field.min, base));
+        const fallback = Number.isFinite(field.defaultValue) ? field.defaultValue : safeMin;
+        const base = typeof current === 'number' && Number.isFinite(current) ? current : fallback;
+        next[field.key] = Math.min(safeMax, Math.max(safeMin, base));
       }
       return next;
     });
@@ -362,15 +380,15 @@ export function CustomCardStudioView() {
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
     >
       {/* 顶栏 */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line-soft bg-paper/90 px-5">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line-soft bg-paper/90 px-5">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-accent-50 text-accent-600">
             <Icon name="puzzle" className="h-4 w-4" />
           </span>
           <h1 className="truncate text-[14.5px] font-semibold tracking-[-0.015em] text-ink-950">
-            自定义卡片工坊
+            {t('自定义卡片工坊', 'Custom Card Studio')}
           </h1>
-          <Chip tone="neutral">声明式配方 · 零 eval</Chip>
+          <Chip tone="neutral">{t('声明式配方 · 零 eval', 'Declarative · Zero eval')}</Chip>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -383,22 +401,22 @@ export function CustomCardStudioView() {
             }}
           >
             <Icon name="upload" className="h-3.5 w-3.5" />
-            <span>导入 JSON</span>
+            <span>{t('导入 JSON', 'Import JSON')}</span>
           </Button>
           <Button variant="outline" size="xs" onClick={handleNewBlank}>
             <Icon name="plus" className="h-3.5 w-3.5" />
-            <span>新建空白</span>
+            <span>{t('新建空白', 'New Blank')}</span>
           </Button>
           <IconButton
             size="xs"
-            label="管理扩展模块"
-            title="前往设置 → 功能扩展"
+            label={t('管理扩展模块', 'Manage extensions')}
+            title={t('前往设置 → 功能扩展', 'Open Settings → Extensions')}
             onClick={() => actions.openSettingsSection('extensions')}
           >
             <Icon name="settings" className="h-3.5 w-3.5" />
           </IconButton>
         </div>
-      </header>
+      </div>
 
       {/* 双栏主体：左栏模板库 + 右栏可视化构建器与实时预览 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -406,7 +424,7 @@ export function CustomCardStudioView() {
         <aside className="flex w-[272px] shrink-0 flex-col overflow-y-auto border-r border-line-soft bg-paper-deep/55 p-3">
           <div className="mb-1.5 flex items-center justify-between px-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-400">
-              我的模板
+              {t('我的模板', 'My Templates')}
             </span>
             <span className="font-mono text-[11px] tabular-nums text-ink-400">
               {userTemplates.length}
@@ -463,7 +481,7 @@ export function CustomCardStudioView() {
 
           <div className="mb-1.5 flex items-center justify-between px-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-400">
-              内置预设模板
+              {t('内置预设模板', 'Built-in Presets')}
             </span>
             <span className="font-mono text-[11px] tabular-nums text-ink-400">
               {BUILTIN_CARD_TEMPLATES.length}
@@ -521,7 +539,9 @@ export function CustomCardStudioView() {
                   <>
                     <span className="h-2 w-2 shrink-0 rounded-full bg-jade-500" />
                     <span className="text-[12.5px] font-medium text-ink-700">
-                      {draft.editingTemplateId ? '编辑我的模板' : '配方预览中（可保存或直接制卡）'}
+                      {draft.editingTemplateId
+                        ? t('编辑我的模板', 'Editing template')
+                        : t('配方预览中（可保存或直接制卡）', 'Live draft (save or create card)')}
                     </span>
                   </>
                 ) : (
@@ -542,37 +562,41 @@ export function CustomCardStudioView() {
                     onClick={handleDeleteCurrentTemplate}
                   >
                     <Icon name="trash" className="h-3.5 w-3.5" />
-                    <span>{confirmDeleteId === draft.editingTemplateId ? '确认删除' : '删除'}</span>
+                    <span>
+                      {confirmDeleteId === draft.editingTemplateId
+                        ? t('确认删除', 'Confirm Delete')
+                        : t('删除', 'Delete')}
+                    </span>
                   </Button>
                 ) : null}
                 <Button variant="outline" size="xs" onClick={handleCopyJson} disabled={!validation.valid}>
                   <Icon name="copy" className="h-3.5 w-3.5" />
-                  <span>复制 JSON</span>
+                  <span>{t('复制 JSON', 'Copy JSON')}</span>
                 </Button>
                 <Button variant="outline" size="xs" onClick={handleDownloadJson} disabled={!validation.valid}>
                   <Icon name="download" className="h-3.5 w-3.5" />
-                  <span>导出文件</span>
+                  <span>{t('导出文件', 'Export')}</span>
                 </Button>
                 <Button variant="soft" size="xs" onClick={handleSaveTemplate} disabled={!validation.valid}>
-                  <span>{draft.editingTemplateId ? '更新模板' : '保存模板'}</span>
+                  <span>{draft.editingTemplateId ? t('更新模板', 'Update') : t('保存模板', 'Save')}</span>
                 </Button>
                 <Button variant="accent" size="xs" onClick={handleCreateCard} disabled={!validation.valid}>
                   <Icon name="sparkle" className="h-3.5 w-3.5" />
-                  <span>生成卡片</span>
+                  <span>{t('生成卡片', 'Create Card')}</span>
                 </Button>
               </div>
             </div>
 
             {/* 1. 实时交互预览 */}
-            <section className="rounded-2xl border border-line bg-surface p-4 shadow-hairline">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="text-[16px]">{draft.icon || '🧮'}</span>
-                  <h2 className="text-[13.5px] font-semibold text-ink-950">
+            <section className="overflow-hidden rounded-2xl border border-line bg-surface p-4 shadow-hairline">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="shrink-0 text-[16px]">{draft.icon || '🧮'}</span>
+                  <h2 className="min-w-0 truncate text-[13.5px] font-semibold text-ink-950">
                     {draft.title.trim() || '未命名测算卡片'}
                   </h2>
                 </div>
-                <Chip tone="accent">实时可拖动预览</Chip>
+                <Chip tone="accent" className="shrink-0">{t('实时可拖动预览', 'Live Preview')}</Chip>
               </div>
 
               <div
@@ -601,7 +625,7 @@ export function CustomCardStudioView() {
                     ) : (
                       <p
                         className={cn(
-                          'mt-0.5 whitespace-nowrap font-mono text-[19px] font-bold tabular-nums',
+                          'mt-0.5 overflow-x-auto whitespace-nowrap font-mono text-[19px] font-bold tabular-nums',
                           res.highlight ? 'text-accent-700' : 'text-ink-950',
                         )}
                       >
@@ -622,7 +646,9 @@ export function CustomCardStudioView() {
                   const safeMin = Number.isFinite(field.min) ? field.min : 0;
                   const safeMax = Number.isFinite(field.max) && field.max > safeMin ? field.max : safeMin + 100;
                   const safeStep = Number.isFinite(field.step) && field.step > 0 ? field.step : 1;
-                  const curVal = previewState[field.key] ?? field.defaultValue;
+                  const rawCur = previewState[field.key];
+                  const fallbackCur = Number.isFinite(field.defaultValue) ? field.defaultValue : safeMin;
+                  const curVal = typeof rawCur === 'number' && Number.isFinite(rawCur) ? rawCur : fallbackCur;
                   return (
                     <RangeSlider
                       key={`${field.key}-${idx}`}
@@ -642,31 +668,31 @@ export function CustomCardStudioView() {
             {/* 2. 基础信息 */}
             <section className="rounded-2xl border border-line bg-surface p-4">
               <h3 className="mb-3 text-[12px] font-semibold uppercase tracking-[0.06em] text-ink-400">
-                基础信息
+                {t('基础信息', 'Basics')}
               </h3>
               <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
                 <div className="space-y-2.5">
                   <div>
-                    <label className="mb-1 block text-[12px] font-medium text-ink-700">模板名称</label>
+                    <label className="mb-1 block text-[12px] font-medium text-ink-700">{t('模板名称', 'Template Name')}</label>
                     <Input
                       value={draft.title}
                       onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
-                      placeholder="例如：定投复利测算器"
+                      placeholder={t('例如：定投复利测算器', 'e.g. Compound Savings Calculator')}
                     />
                   </div>
                   <div>
                     <label className="mb-1 block text-[12px] font-medium text-ink-700">
-                      简要说明（可选）
+                      {t('简要说明（可选）', 'Description (optional)')}
                     </label>
                     <Input
                       value={draft.description}
                       onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
-                      placeholder="一句话说明这张卡片用来算什么"
+                      placeholder={t('一句话说明这张卡片用来算什么', 'Brief description of what this card calculates')}
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[12px] font-medium text-ink-700">图标</label>
+                  <label className="mb-1 block text-[12px] font-medium text-ink-700">{t('图标', 'Icon')}</label>
                   <div className="grid grid-cols-5 gap-1 rounded-xl border border-line-soft bg-paper/60 p-1.5">
                     {CUSTOM_CARD_ICONS.map((emoji) => (
                       <button
@@ -693,55 +719,64 @@ export function CustomCardStudioView() {
               <div className="mb-3 flex items-center justify-between">
                 <div>
                   <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-ink-400">
-                    输入参数（滑块变量）
+                    {t('输入参数（滑块变量）', 'Inputs (Slider Variables)')}
                   </h3>
                   <p className="mt-0.5 text-[11.5px] text-ink-400">
-                    每个参数对应一条可拖动滑块，变量名可直接用于下方输出公式。
+                    {t('每个参数对应一条可拖动滑块，变量名可直接用于下方输出公式。', 'Each input becomes a draggable slider usable by its variable name in formulas below.')}
                   </p>
                 </div>
                 <Button variant="outline" size="xs" onClick={addInputField}>
                   <Icon name="plus" className="h-3.5 w-3.5" />
-                  <span>添加参数</span>
+                  <span>{t('添加参数', 'Add Input')}</span>
                 </Button>
               </div>
 
               <div className="space-y-2.5">
-                {draft.inputs.map((field, idx) => (
+                {draft.inputs.map((field, idx) => {
+                  const inputErr = validation.inputErrors[idx];
+                  const safeNumVal = (n: number) => (Number.isFinite(n) ? n : '');
+                  const parseNumVal = (raw: string) => (raw.trim() === '' ? Number.NaN : Number(raw));
+                  return (
                   <div
                     key={idx}
-                    className="rounded-xl border border-line-soft bg-paper/55 p-3"
+                    className={cn(
+                      'rounded-xl border p-3',
+                      inputErr ? 'border-rose-200 bg-rose-50/35' : 'border-line-soft bg-paper/55',
+                    )}
                   >
                     <div className="grid gap-2 sm:grid-cols-[1.2fr_1fr_0.7fr_auto]">
                       <div>
-                        <label className="mb-1 block text-[11px] text-ink-500">显示名称</label>
+                        <label className="mb-1 block text-[11px] text-ink-500">{t('显示名称', 'Label')}</label>
                         <Input
                           value={field.label}
                           onChange={(e) => updateInputField(idx, { label: e.target.value })}
-                          placeholder="例如：月定投额"
+                          placeholder={t('例如：月定投额', 'e.g. Monthly Amount')}
+                          className="h-8 py-0 text-[12.5px]"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] text-ink-500">变量名（英文）</label>
+                        <label className="mb-1 block text-[11px] text-ink-500">{t('变量名（英文）', 'Variable Key')}</label>
                         <Input
                           value={field.key}
                           onChange={(e) => updateInputField(idx, { key: e.target.value })}
                           placeholder="monthly"
-                          className="font-mono text-[12px]"
+                          className="h-8 py-0 font-mono text-[12px]"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] text-ink-500">单位</label>
+                        <label className="mb-1 block text-[11px] text-ink-500">{t('单位', 'Unit')}</label>
                         <Input
                           value={field.unit ?? ''}
                           onChange={(e) => updateInputField(idx, { unit: e.target.value || undefined })}
-                          placeholder="元 / %"
+                          placeholder={t('元 / %', 'USD / %')}
+                          className="h-8 py-0 text-[12.5px]"
                         />
                       </div>
                       <div className="flex items-end">
                         <IconButton
                           size="sm"
                           tone="danger"
-                          label="删除该参数"
+                          label={t('删除该参数', 'Delete input')}
                           disabled={draft.inputs.length <= 1}
                           onClick={() => removeInputField(idx)}
                         >
@@ -752,46 +787,50 @@ export function CustomCardStudioView() {
 
                     <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
                       <div>
-                        <label className="mb-1 block text-[11px] text-ink-500">最小值</label>
+                        <label className="mb-1 block text-[11px] text-ink-500">{t('最小值', 'Min')}</label>
                         <Input
                           type="number"
-                          value={field.min}
-                          onChange={(e) => updateInputField(idx, { min: Number(e.target.value) })}
-                          className="font-mono text-[12px]"
+                          value={safeNumVal(field.min)}
+                          onChange={(e) => updateInputField(idx, { min: parseNumVal(e.target.value) })}
+                          className="h-8 py-0 font-mono text-[12px]"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] text-ink-500">最大值</label>
+                        <label className="mb-1 block text-[11px] text-ink-500">{t('最大值', 'Max')}</label>
                         <Input
                           type="number"
-                          value={field.max}
-                          onChange={(e) => updateInputField(idx, { max: Number(e.target.value) })}
-                          className="font-mono text-[12px]"
+                          value={safeNumVal(field.max)}
+                          onChange={(e) => updateInputField(idx, { max: parseNumVal(e.target.value) })}
+                          className="h-8 py-0 font-mono text-[12px]"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] text-ink-500">步长</label>
+                        <label className="mb-1 block text-[11px] text-ink-500">{t('步长', 'Step')}</label>
                         <Input
                           type="number"
                           step="any"
-                          value={field.step}
-                          onChange={(e) => updateInputField(idx, { step: Number(e.target.value) })}
-                          className="font-mono text-[12px]"
+                          value={safeNumVal(field.step)}
+                          onChange={(e) => updateInputField(idx, { step: parseNumVal(e.target.value) })}
+                          className="h-8 py-0 font-mono text-[12px]"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] text-ink-500">默认值</label>
+                        <label className="mb-1 block text-[11px] text-ink-500">{t('默认值', 'Default')}</label>
                         <Input
                           type="number"
                           step="any"
-                          value={field.defaultValue}
-                          onChange={(e) => updateInputField(idx, { defaultValue: Number(e.target.value) })}
-                          className="font-mono text-[12px]"
+                          value={safeNumVal(field.defaultValue)}
+                          onChange={(e) => updateInputField(idx, { defaultValue: parseNumVal(e.target.value) })}
+                          className="h-8 py-0 font-mono text-[12px]"
                         />
                       </div>
                     </div>
+                    {inputErr ? (
+                      <p className="mt-1.5 text-[11.5px] font-medium text-rose-600">{inputErr}</p>
+                    ) : null}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
 
@@ -800,23 +839,23 @@ export function CustomCardStudioView() {
               <div className="mb-2.5 flex items-center justify-between">
                 <div>
                   <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-ink-400">
-                    输出指标（安全公式）
+                    {t('输出指标（安全公式）', 'Outputs (Safe Formulas)')}
                   </h3>
                   <p className="mt-0.5 text-[11.5px] text-ink-400">
-                    支持 <code className="font-mono">+ - * / ^ ( )</code> 及安全函数{' '}
+                    {t('支持', 'Supports')} <code className="font-mono">+ - * / ^ ( )</code> {t('及安全函数', 'and')}{' '}
                     <code className="font-mono">min max round floor ceil abs sqrt pow log clamp</code>
                   </p>
                 </div>
                 <Button variant="outline" size="xs" onClick={addOutputField}>
                   <Icon name="plus" className="h-3.5 w-3.5" />
-                  <span>添加输出</span>
+                  <span>{t('添加输出', 'Add Output')}</span>
                 </Button>
               </div>
 
               {/* 快捷插入当前变量胶囊 */}
               {draft.inputs.length > 0 ? (
                 <div className="mb-3 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-ink-400">点击插入变量：</span>
+                  <span className="text-[11px] text-ink-400">{t('点击插入变量：', 'Insert variable:')}</span>
                   {draft.inputs.map((field, idx) => (
                     <button
                       key={`${field.key}-${idx}`}
@@ -843,41 +882,44 @@ export function CustomCardStudioView() {
                     >
                       <div className="grid gap-2 sm:grid-cols-[1.2fr_0.7fr_0.6fr_auto]">
                         <div>
-                          <label className="mb-1 block text-[11px] text-ink-500">指标名称</label>
+                          <label className="mb-1 block text-[11px] text-ink-500">{t('指标名称', 'Output Label')}</label>
                           <Input
                             value={out.label}
                             onChange={(e) => updateOutputField(idx, { label: e.target.value })}
-                            placeholder="例如：期末总资产"
+                            placeholder={t('例如：期末总资产', 'e.g. Total Value')}
+                            className="h-8 py-0 text-[12.5px]"
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block text-[11px] text-ink-500">单位</label>
+                          <label className="mb-1 block text-[11px] text-ink-500">{t('单位', 'Unit')}</label>
                           <Input
                             value={out.unit ?? ''}
                             onChange={(e) => updateOutputField(idx, { unit: e.target.value || undefined })}
-                            placeholder="万元 / 天"
+                            placeholder={t('万元 / 天', 'USD / d')}
+                            className="h-8 py-0 text-[12.5px]"
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block text-[11px] text-ink-500">小数位</label>
+                          <label className="mb-1 block text-[11px] text-ink-500">{t('小数位', 'Decimals')}</label>
                           <Input
                             type="number"
                             min={0}
                             max={4}
-                            value={out.decimals ?? 1}
-                            onChange={(e) =>
+                            value={Number.isFinite(out.decimals) ? out.decimals : ''}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
                               updateOutputField(idx, {
-                                decimals: Math.max(0, Math.min(4, Number(e.target.value) || 0)),
-                              })
-                            }
-                            className="font-mono text-[12px]"
+                                decimals: raw === '' ? 0 : Math.max(0, Math.min(4, Math.floor(Number(raw) || 0))),
+                              });
+                            }}
+                            className="h-8 py-0 font-mono text-[12px]"
                           />
                         </div>
                         <div className="flex items-end gap-1">
                           <button
                             type="button"
                             onClick={() => updateOutputField(idx, { highlight: !out.highlight })}
-                            title="设为主指标高亮"
+                            title={t('设为主指标高亮', 'Highlight primary output')}
                             className={cn(
                               'press h-8 rounded-lg border px-2 text-[11.5px] font-medium transition-colors',
                               out.highlight
@@ -885,12 +927,12 @@ export function CustomCardStudioView() {
                                 : 'border-line bg-surface text-ink-500 hover:text-ink-800',
                             )}
                           >
-                            高亮
+                            {t('高亮', 'Pin')}
                           </button>
                           <IconButton
                             size="sm"
                             tone="danger"
-                            label="删除该输出指标"
+                            label={t('删除该输出指标', 'Delete output')}
                             disabled={draft.outputs.length <= 1}
                             onClick={() => removeOutputField(idx)}
                           >
@@ -900,13 +942,20 @@ export function CustomCardStudioView() {
                       </div>
 
                       <div className="mt-2">
-                        <label className="mb-1 block text-[11px] text-ink-500">计算公式</label>
-                        <Input
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <label className="block text-[11px] text-ink-500">{t('计算公式', 'Formula')}</label>
+                          <span className="font-mono text-[10.5px] tabular-nums text-ink-400">
+                            {out.formula.length}/240
+                          </span>
+                        </div>
+                        <textarea
+                          rows={2}
                           value={out.formula}
                           onFocus={() => setFocusedOutputIndex(idx)}
                           onChange={(e) => updateOutputField(idx, { formula: e.target.value })}
-                          placeholder="例如：a * b"
-                          className="font-mono text-[12.5px]"
+                          placeholder={t('例如：a * b', 'e.g. a * b')}
+                          spellCheck={false}
+                          className="min-h-[40px] max-h-[160px] w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 font-mono text-[12.5px] leading-relaxed text-ink-800 placeholder:text-ink-400 transition-[border-color,box-shadow] focus:border-accent-400 focus:outline-none focus:ring-[3px] focus:ring-accent-500/12 [overflow-wrap:anywhere]"
                         />
                         {errMsg ? (
                           <p className="mt-1 text-[11.5px] font-medium text-rose-600">{errMsg}</p>
@@ -926,25 +975,26 @@ export function CustomCardStudioView() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="导入自定义卡片模板 JSON"
+          aria-label={t('导入自定义卡片模板 JSON', 'Import custom card template JSON')}
           className="fixed inset-0 z-[95] flex items-center justify-center p-6"
         >
           <button
             type="button"
-            aria-label="关闭导入弹窗"
+            aria-label={t('关闭导入弹窗', 'Close import modal')}
             onClick={() => setImportOpen(false)}
             className="animate-mask-in absolute inset-0 cursor-default bg-ink-950/32 backdrop-blur-[2px]"
           />
           <div className="animate-dialog-in relative z-10 w-full max-w-lg rounded-2xl border border-line bg-surface p-5 shadow-dialog">
             <div className="flex items-center justify-between">
-              <h2 className="text-[14.5px] font-semibold text-ink-950">导入卡片模板 JSON</h2>
-              <IconButton size="xs" label="关闭" onClick={() => setImportOpen(false)}>
+              <h2 className="text-[14.5px] font-semibold text-ink-950">{t('导入卡片模板 JSON', 'Import Card Template JSON')}</h2>
+              <IconButton size="xs" label={t('关闭', 'Close')} onClick={() => setImportOpen(false)}>
                 <Icon name="close" className="h-4 w-4" />
               </IconButton>
             </div>
             <p className="mt-1 text-[12px] leading-relaxed text-ink-500">
-              粘贴他人分享的 <code className="font-mono">lumir.card-template.v1</code> JSON，或直接选择本地{' '}
-              <code className="font-mono">.json</code> 文件。导入前会自动校验公式安全性（零 eval）。
+              {t('粘贴他人分享的', 'Paste a shared')} <code className="font-mono">lumir.card-template.v1</code> JSON
+              {t('，或直接选择本地', ' or choose a local')}{' '}
+              <code className="font-mono">.json</code> {t('文件。导入前会自动校验公式安全性（零 eval）。', 'file. Formulas are verified safely before import (zero eval).')}
             </p>
 
             <div className="mt-3">
@@ -960,7 +1010,7 @@ export function CustomCardStudioView() {
               />
               <Button variant="outline" size="xs" onClick={() => fileInputRef.current?.click()}>
                 <Icon name="file" className="h-3.5 w-3.5" />
-                <span>选择 .json 文件</span>
+                <span>{t('选择 .json 文件', 'Choose .json File')}</span>
               </Button>
             </div>
 
@@ -981,10 +1031,10 @@ export function CustomCardStudioView() {
 
             <div className="mt-4 flex justify-end gap-2">
               <Button variant="ghost" size="sm" onClick={() => setImportOpen(false)}>
-                取消
+                {t('取消', 'Cancel')}
               </Button>
               <Button variant="accent" size="sm" onClick={handleConfirmImport}>
-                导入并保存
+                {t('导入并保存', 'Import & Save')}
               </Button>
             </div>
           </div>

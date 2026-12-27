@@ -6,12 +6,13 @@
  */
 
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useApp } from '@/app/store';
+import { useApp, type ViewDisplayMode } from '@/app/store';
 import { ASSEMBLE_ACTION_EVENT, type AssembleActionDetail } from '@/app/events';
 import { TopbarSlot } from '@/components/desktop/TopbarSlot';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/components/ui';
-import { selectLibraryFolderTree } from '@/domain/selectors';
+import { useI18n } from '@/i18n';
+import { selectLibraryFolderTree, selectView } from '@/domain/selectors';
 import type { WorkspaceView } from '@/domain/types';
 
 const AssembleView = lazy(() => import('./AssembleView').then((mod) => ({ default: mod.AssembleView })));
@@ -28,12 +29,21 @@ function CanvasFallback({ label }: { label: string }) {
   );
 }
 
-function renderCanvas(folder: WorkspaceView, viewActionsSlot: ReactNode) {
+function renderCanvas(
+  folder: WorkspaceView,
+  viewActionsSlot: ReactNode,
+  onRequestRenameView?: () => void,
+) {
   switch (folder.viewType) {
     case 'mindmap':
       return (
         <Suspense fallback={<CanvasFallback label="正在准备思维导图…" />}>
-          <MindMapView key={folder.id} activeView={folder} viewActionsSlot={viewActionsSlot} />
+          <MindMapView
+            key={folder.id}
+            activeView={folder}
+            viewActionsSlot={viewActionsSlot}
+            onRequestRenameView={onRequestRenameView}
+          />
         </Suspense>
       );
     case 'board':
@@ -59,10 +69,26 @@ function renderCanvas(folder: WorkspaceView, viewActionsSlot: ReactNode) {
   }
 }
 
-export function ViewWorkspace() {
+export interface ViewWorkspaceProps {
+  /** 分屏副窗格中可显式传入视图 ID */
+  viewId?: string;
+  /** 分屏副窗格可独立指定呈现模式 */
+  displayMode?: ViewDisplayMode;
+  onDisplayModeChange?: (mode: ViewDisplayMode) => void;
+  /** 非激活分屏窗格不重复向全局顶栏注入模式切换槽 */
+  suppressTopbarSlot?: boolean;
+}
+
+export function ViewWorkspace({
+  viewId,
+  displayMode: explicitDisplayMode,
+  onDisplayModeChange,
+  suppressTopbarSlot = false,
+}: ViewWorkspaceProps = {}) {
   const { state, actions, view } = useApp();
-  const activeView = view.currentView;
-  const displayMode = state.ui.viewDisplayMode;
+  const { t } = useI18n();
+  const activeView = viewId ? selectView(state.db, viewId) : view.currentView;
+  const displayMode = explicitDisplayMode ?? state.ui.viewDisplayMode;
   const hostRef = useRef<HTMLDivElement | null>(null);
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -384,42 +410,48 @@ export function ViewWorkspace() {
       className="relative flex min-h-0 min-w-0 flex-1 flex-col animate-view-in"
     >
       {/* 顶栏右侧仅保留主模式分段切换（画布 | 成文拼装）；其余视图操作全部下沉页内（方案 A） */}
-      <TopbarSlot>
-        <div
-          role="tablist"
-          aria-label="视图浏览模式"
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-paper-deep p-0.5 text-[11.5px]"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!isAssemble}
-            onClick={() => actions.setViewDisplayMode('canvas')}
-            className={cn(
-              'press h-6 rounded-md px-2 font-medium transition-all',
-              !isAssemble
-                ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                : 'text-ink-500 hover:text-ink-800',
-            )}
+      {!suppressTopbarSlot ? (
+        <TopbarSlot>
+          <div
+            role="tablist"
+            aria-label={t('视图浏览模式', 'View display mode')}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-paper-deep p-0.5 text-[11.5px]"
           >
-            {isPdf ? '原件' : '画布'}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={isAssemble}
-            onClick={() => actions.setViewDisplayMode('assemble')}
-            className={cn(
-              'press h-6 rounded-md px-2 font-medium transition-all',
-              isAssemble
-                ? 'bg-surface font-semibold text-accent-700 shadow-hairline'
-                : 'text-ink-500 hover:text-ink-800',
-            )}
-          >
-            {isPdf ? '摘录成文' : '成文拼装'}
-          </button>
-        </div>
-      </TopbarSlot>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isAssemble}
+              onClick={() =>
+                onDisplayModeChange ? onDisplayModeChange('canvas') : actions.setViewDisplayMode('canvas')
+              }
+              className={cn(
+                'press h-6 rounded-md px-2 font-medium transition-all',
+                !isAssemble
+                  ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                  : 'text-ink-500 hover:text-ink-800',
+              )}
+            >
+              {isPdf ? t('原件', 'Document') : t('画布', 'Canvas')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isAssemble}
+              onClick={() =>
+                onDisplayModeChange ? onDisplayModeChange('assemble') : actions.setViewDisplayMode('assemble')
+              }
+              className={cn(
+                'press h-6 rounded-md px-2 font-medium transition-all',
+                isAssemble
+                  ? 'bg-surface font-semibold text-accent-700 shadow-hairline'
+                  : 'text-ink-500 hover:text-ink-800',
+              )}
+            >
+              {isPdf ? t('摘录成文', 'Excerpts') : t('成文拼装', 'Assemble')}
+            </button>
+          </div>
+        </TopbarSlot>
+      ) : null}
 
       {/* 轻量行内重命名弹窗 */}
       {renaming ? (
@@ -462,7 +494,10 @@ export function ViewWorkspace() {
           <AssembleView key={activeView.id} activeView={activeView} viewActionsSlot={viewActionsNode} />
         </Suspense>
       ) : (
-        renderCanvas(activeView, viewActionsNode)
+        renderCanvas(activeView, viewActionsNode, () => {
+          setTitleDraft(activeView.title);
+          setRenaming(true);
+        })
       )}
     </div>
   );

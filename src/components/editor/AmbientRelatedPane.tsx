@@ -1,0 +1,152 @@
+/**
+ * 写作时静默语义联想面板（Ambient Semantic Context）。
+ *
+ * 挂在右侧「目录与反链」栏内，无需用户主动提问：
+ * - 基于 `useDeferredValue` 异步平滑计算语义相关卡片（Tier 1 本地概念向量 + Tier 2 可选神经向量）；
+ * - 标出共享概念词、跨库强关联/视角对照提示、已双链状态；
+ * - 一键点击「+ 双链」直接把 `[[相关卡片]]` 插入当前文档，或一键进入 AI 深度对照。
+ */
+
+import { useDeferredValue, useMemo } from 'react';
+import { findRelatedCards } from '@/ai/embeddings';
+import { EDITOR_INSERT_MARKDOWN_EVENT, type EditorInsertMarkdownDetail } from '@/app/events';
+import { useApp } from '@/app/store';
+import { Icon } from '@/components/Icon';
+import { renderMathPlainText } from '@/components/MathFormula';
+import { cn } from '@/components/ui';
+import { selectCard, selectLibrary } from '@/domain/selectors';
+import { cardLabel } from '@/domain/types';
+import { useI18n } from '@/i18n';
+
+export interface AmbientRelatedPaneProps {
+  cardId: string;
+}
+
+export function AmbientRelatedPane({ cardId }: AmbientRelatedPaneProps) {
+  const { state, actions } = useApp();
+  const { t } = useI18n();
+  const activeCard = selectCard(state.db, cardId);
+
+  // 使用 deferred 更新，避免高频输入时卡顿主线程
+  const deferredDb = useDeferredValue(state.db);
+  const related = useMemo(
+    () =>
+      findRelatedCards(deferredDb, cardId, {
+        limit: 5,
+        minScore: 0.14,
+        settings: deferredDb.prefs.ai,
+      }),
+    [deferredDb, cardId],
+  );
+
+  if (!activeCard || related.length === 0) return null;
+
+  const insertLink = (targetTitle: string) => {
+    window.dispatchEvent(
+      new CustomEvent<EditorInsertMarkdownDetail>(EDITOR_INSERT_MARKDOWN_EVENT, {
+        detail: {
+          cardId,
+          markdown: `[[${targetTitle}]]`,
+          position: 'cursor',
+        },
+      }),
+    );
+    actions.issueToast(t(`已插入双链 [[${targetTitle}]]`, `Inserted [[${targetTitle}]]`), true);
+  };
+
+  return (
+    <section>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+          <Icon name="sparkles" className="h-3 w-3 text-accent-500" />
+          <span>{t('静默语义联想', 'Ambient Context')} ({related.length})</span>
+        </h3>
+        <button
+          type="button"
+          onClick={() => actions.openAiSheet({ scope: 'current' })}
+          className="press text-[11px] font-medium text-accent-600 hover:underline"
+        >
+          {t('AI 对照', 'AI Compare')}
+        </button>
+      </div>
+
+      <div className="space-y-1.5">
+        {related.map((hit) => {
+          const title = cardLabel(hit.card);
+          const lib = selectLibrary(state.db, hit.card.libraryId);
+          const pct = Math.min(99, Math.round(hit.score * 100));
+          return (
+            <div
+              key={hit.card.id}
+              className="group rounded-lg border border-line-soft bg-paper/65 px-2.5 py-2 transition-colors hover:border-accent-200 hover:bg-surface"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => actions.openEditor(hit.card.id, 'peek')}
+                  className="min-w-0 flex-1 text-left text-[12px] font-medium text-ink-800 hover:text-accent-700"
+                >
+                  <span className="line-clamp-1">
+                    {renderMathPlainText(title, `amb_${hit.card.id}`)}
+                  </span>
+                </button>
+                <span
+                  title={
+                    hit.mode === 'neural'
+                      ? t('神经向量 + 概念融合相似度', 'Neural + local semantic score')
+                      : t('本地 TF-IDF 概念相似度', 'Local TF-IDF semantic score')
+                  }
+                  className={cn(
+                    'shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium tabular-nums',
+                    hit.mode === 'neural'
+                      ? 'bg-accent-50 text-accent-700'
+                      : 'bg-paper-deep text-ink-500',
+                  )}
+                >
+                  {pct}%
+                </span>
+              </div>
+
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  {lib && !lib.isSystem ? (
+                    <span className="truncate text-[10.5px] text-ink-400">
+                      {lib.icon} {lib.title}
+                    </span>
+                  ) : null}
+                  {hit.contrastHint ? (
+                    <span className="rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-800">
+                      {hit.contrastHint}
+                    </span>
+                  ) : null}
+                  {hit.sharedTerms.slice(0, 2).map((term) => (
+                    <span
+                      key={term}
+                      className="rounded bg-black/[0.04] px-1 py-0.5 text-[10px] text-ink-500"
+                    >
+                      {term}
+                    </span>
+                  ))}
+                </div>
+
+                {hit.alreadyLinked ? (
+                  <span className="shrink-0 text-[10px] text-jade-700">
+                    {t('已双链', 'Linked')}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => insertLink(title)}
+                    className="press shrink-0 rounded bg-accent-50 px-1.5 py-0.5 text-[10.5px] font-medium text-accent-700 hover:bg-accent-100"
+                  >
+                    {t('+ 双链', '+ Link')}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

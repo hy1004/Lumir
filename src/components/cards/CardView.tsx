@@ -39,6 +39,7 @@ import { Icon, type IconName } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { Chip, cn } from '@/components/ui';
 import { cleanPreviewText, docStats, plainTextWithMathFromDoc, safeImageSrc } from '@/domain/richdoc';
+import { truncatePreservingMath } from '@/lib/math';
 import { selectCardLocations, selectCardTags, selectLibrary, selectViewCardItem } from '@/domain/selectors';
 import {
   UNCATEGORIZED_LIB_ID,
@@ -116,32 +117,6 @@ function stripInlineTagsForPreview(text: string): string {
     .trim();
 }
 
-/** 截断预览文本时避免从 `$...$` 公式中间劈断导致暴露半截 LaTeX 源码。 */
-function slicePreviewPreservingMath(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  const cut = text.slice(0, maxLen);
-  let unescapedDollars = 0;
-  let lastDollar = -1;
-  for (let i = 0; i < cut.length; i += 1) {
-    if (cut[i] === '\\') {
-      i += 1;
-      continue;
-    }
-    if (cut[i] === '$') {
-      unescapedDollars += 1;
-      lastDollar = i;
-    }
-  }
-  if (unescapedDollars % 2 === 1 && lastDollar >= 0) {
-    const closeIdx = text.indexOf('$', maxLen);
-    if (closeIdx !== -1 && closeIdx - lastDollar <= 90) {
-      return text.slice(0, closeIdx + 1);
-    }
-    return cut.slice(0, lastDollar).trimEnd();
-  }
-  return cut;
-}
-
 /** 紧凑态标题 + 摘要：标题取一句话标签，摘要清理 Markdown 表格竖线与语法噪音（保留 `$...$` 以便 KaTeX 渲染）。 */
 function compactPreview(card: NoteCard): { title: string; summary: string } {
   const source = plainTextWithMathFromDoc(card.payload.doc) || card.payload.text;
@@ -150,9 +125,9 @@ function compactPreview(card: NoteCard): { title: string; summary: string } {
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
-  const rawTitle = slicePreviewPreservingMath((lines[0] || cardLabel(card) || '富文本文档').trim(), 120);
+  const rawTitle = truncatePreservingMath((lines[0] || cardLabel(card) || '富文本文档').trim(), 120);
   const title = stripInlineTagsForPreview(rawTitle) || rawTitle;
-  const summary = slicePreviewPreservingMath(
+  const summary = truncatePreservingMath(
     stripInlineTagsForPreview(cleanPreviewText(lines.slice(1).join('\n'))),
     160,
   );
@@ -207,7 +182,7 @@ function streamPreview(card: Card): { title: string; summary: string; imageUrl: 
   }
 
   const cleanTitle = stripInlineTagsForPreview(title) || title;
-  const summary = slicePreviewPreservingMath(
+  const summary = truncatePreservingMath(
     stripInlineTagsForPreview(cleanPreviewText(rest.join('\n'))),
     180,
   );
@@ -396,7 +371,7 @@ export const CardView = memo(function CardView({
 
   const homeLibrary = selectLibrary(state.db, card.libraryId);
   const homeIcon = homeLibrary?.isSystem ? '📥' : (homeLibrary?.icon ?? '📥');
-  const homeTitle = homeLibrary?.isSystem ? '待归库' : (homeLibrary?.title ?? '待归库');
+  const homeTitle = homeLibrary?.isSystem ? '收集箱' : (homeLibrary?.title ?? '收集箱');
   const cardFolder = homeLibrary?.folders?.find((folder) => folder.id === card.folderId) ?? null;
   const isUncategorized = card.libraryId === UNCATEGORIZED_LIB_ID;
   const isCrossLib = Boolean(contextLibraryId && contextLibraryId !== card.libraryId);
@@ -1030,7 +1005,7 @@ export const CardView = memo(function CardView({
                 isUncategorized ? (
                   <span className="inline-flex shrink-0 items-center gap-1 font-medium text-amber-700">
                     <span className="h-1 w-1 rounded-full bg-amber-500" />
-                    待归库
+                    收集箱
                   </span>
                 ) : (
                   <span className="inline-flex min-w-0 max-w-[48%] items-center gap-1 text-ink-400">
@@ -1104,20 +1079,18 @@ export const CardView = memo(function CardView({
               <span
                 data-card-time
                 title={timeTitle(card)}
-                className="ml-auto shrink-0 font-mono text-[10px] tabular-nums text-ink-300"
+                className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-ink-400"
               >
                 {date}
               </span>
 
-              {/* 桌面悬停快捷动作条（归库 / 侧栏预览 / 置顶 / 更多），高对比度且平时静默不抢正文 */}
+              {/* 桌面悬停快捷动作条（归库 / 侧栏预览 / 置顶 / 更多）；平时隐藏不占空间，避免时间戳偏离右缘 */}
               <div
                 className={cn(
-                  'ml-1 flex shrink-0 items-center gap-0.5 rounded-lg border border-transparent transition-opacity',
-                  menuOpen || triageFocused
-                    ? 'opacity-100'
-                    : isUncategorized || inboxMode
-                      ? 'opacity-90 group-hover:opacity-100'
-                      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                  'ml-1 shrink-0 items-center gap-0.5 rounded-lg border border-transparent transition-opacity',
+                  menuOpen || triageFocused || isUncategorized || inboxMode
+                    ? 'flex opacity-100'
+                    : 'hidden group-hover:flex group-focus-within:flex',
                 )}
               >
                 {isUncategorized || inboxMode ? (
@@ -1381,7 +1354,7 @@ export const CardView = memo(function CardView({
             {isUncategorized && !isCompact ? (
               <span className="inline-flex shrink-0 items-center gap-1 text-micro font-medium text-amber-700">
                 <span className="h-1 w-1 rounded-full bg-amber-500" />
-                待归库
+                收集箱
               </span>
             ) : null}
             {visibleTags.length > 0 ? (
@@ -1609,7 +1582,7 @@ export function CardLeaf({
             <Icon name="arrowUpRight" className="h-3 w-3" />
           </span>
         ) : isUncategorized ? (
-          <span className="mt-0.5 shrink-0 text-amber-500" title="待归库">
+          <span className="mt-0.5 shrink-0 text-amber-500" title="收集箱">
             <Icon name="inbox" className="h-3 w-3" />
           </span>
         ) : null}

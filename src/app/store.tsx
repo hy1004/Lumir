@@ -37,10 +37,20 @@ import {
 import type { AiProposal, AiScopeKind, CraftOutput } from '@/ai';
 import { clearChatThreads } from '@/ai/history';
 import { applyAiProposalToDb } from '@/ai/apply';
+import type { GeneratedFlashcardDraft } from '@/ai/flashcardGen';
+import { renderTemplateMarkdown, resolveDailyNoteTemplate } from '@/domain/noteTemplates';
+import { toggleTaskInDoc } from '@/domain/tasks';
+import { newId } from '@/lib/id';
 import { mergeAiPrefsWithProfiles } from '@/ai/providers';
 import { createRepository, MemoryRepository } from '@/data/memory';
 import { buildSeedDb, buildStarterDb } from '@/data/seed';
 import type { CrystalRepository, RepositoryKind } from '@/data/repository';
+import {
+  isRemoteSyncConfigured,
+  remoteSyncProviderLabel,
+  type SyncProvider,
+  type WebDavConfig,
+} from '@/data/tauriFs';
 import { getAssetStore, setAssetStore, IndexedDbAssetStore } from '@/data/assets';
 import { exportLumirArchive, parseLumirBackupBytes } from '@/lib/lumirArchive';
 import { exportArchiveFile } from '@/lib/share';
@@ -49,6 +59,7 @@ import { focusLumirWindow, startMcpFrontendBridge } from '@/mcp/bridge';
 import type { McpHost } from '@/mcp/types';
 import { checkInvariants } from '@/domain/invariants';
 import { DEFAULT_AI_PREFS, normalizeDb, repairFutureCaptures, sanitizeAiPrefsForExport } from '@/domain/migrate';
+import { hasSyncRelevantChanges, mergeCrystalDb } from '@/domain/syncMerge';
 import { getCoreModule, isModuleEnabled, toggleModuleInPrefs, type CoreModuleId } from '@/domain/modules';
 import { defaultStateForFormula } from '@/domain/customCardTemplates';
 import { writeClipboard } from '@/lib/clipboard';
@@ -56,11 +67,18 @@ import { docHasContent, listTableBlocks, markdownFromDoc } from '@/domain/richdo
 import {
   addBinding,
   addBoardEdge as addBoardEdgeOp,
+  addBoardTextNode as addBoardTextNodeOp,
+  addFloatingViewNode as addFloatingViewNodeOp,
+  addKanbanCard as addKanbanCardOp,
   addKanbanTodo as addKanbanTodoOp,
+  addMindmapBoundary as addMindmapBoundaryOp,
+  addMindmapRelation as addMindmapRelationOp,
+  addMindmapSummary as addMindmapSummaryOp,
   addSiblingViewNode as addSiblingViewNodeOp,
   addTagsToCards as addTagsToCardsOp,
   addViewColumn as addViewColumnOp,
   addViewNode as addViewNodeOp,
+  alignBoardItems as alignBoardItemsOp,
   applyNodeStyleToSiblings as applyNodeStyleToSiblingsOp,
   appendRowToBoundTable,
   appendTableRow,
@@ -82,9 +100,12 @@ import {
   extractBlocksToNewCard as extractBlocksToNewCardOp,
   flattenMindmapToBoard as flattenMindmapToBoardOp,
   groupBoardItemsIntoSection as groupBoardItemsIntoSectionOp,
+  importMindmapOutline as importMindmapOutlineOp,
   inlineCardEmbedToSection as inlineCardEmbedToSectionOp,
   insertCard,
   insertCardsBatch,
+  insertParentViewNode as insertParentViewNodeOp,
+  linkUnlinkedMention as linkUnlinkedMentionOp,
   makeInteractiveCard,
   makeNoteCardFromTable,
   makeRichNoteCard,
@@ -102,10 +123,15 @@ import {
   moveKanbanCard as moveKanbanCardOp,
   moveViewCardToNode as moveViewCardToNodeOp,
   moveViewNode as moveViewNodeOp,
+  outdentViewNode as outdentViewNodeOp,
   purgeTrashedCards as purgeTrashedCardsOp,
   removeBoardEdge as removeBoardEdgeOp,
+  removeBoardTextNode as removeBoardTextNodeOp,
   removeCard,
   removeCardsBatch,
+  removeMindmapBoundary as removeMindmapBoundaryOp,
+  removeMindmapRelation as removeMindmapRelationOp,
+  removeMindmapSummary as removeMindmapSummaryOp,
   removeTagFromCards as removeTagFromCardsOp,
   removeViewColumn as removeViewColumnOp,
   renameBoardSection as renameBoardSectionOp,
@@ -115,6 +141,7 @@ import {
   renameView as renameViewOp,
   renameViewColumn as renameViewColumnOp,
   renameViewNode as renameViewNodeOp,
+  reorderViewColumns as reorderViewColumnsOp,
   reorderViewNode as reorderViewNodeOp,
   resetAllViewNodeStyles as resetAllViewNodeStylesOp,
   resetMindmapFreePositions as resetMindmapFreePositionsOp,
@@ -147,11 +174,21 @@ import {
   updateBoardCardItem as updateBoardCardItemOp,
   updateBoardEdge as updateBoardEdgeOp,
   updateBoardSection as updateBoardSectionOp,
+  updateBoardTextNode as updateBoardTextNodeOp,
   updateCardDoc as updateCardDocOp,
+  updateCardMeta as updateCardMetaOp,
   updateInteractivePayload as updateInteractivePayloadOp,
+  updateKanbanColumnMeta as updateKanbanColumnMetaOp,
+  updateKanbanViewConfig as updateKanbanViewConfigOp,
+  updateLibraryPropertySchema as updateLibraryPropertySchemaOp,
+  updateMindmapBoundary as updateMindmapBoundaryOp,
+  updateMindmapRelation as updateMindmapRelationOp,
+  updateMindmapSummary as updateMindmapSummaryOp,
   updateTableCell as updateTableCellOp,
+  updateViewNodeExtras as updateViewNodeExtrasOp,
   updateViewNodeStyle as updateViewNodeStyleOp,
   updateWidgetState as updateWidgetStateOp,
+  type BoardAlignmentKind,
   type ExtractBlocksOptions,
   type ViewNodeStylePatch,
 } from '@/domain/ops';
@@ -172,14 +209,35 @@ import {
   selectView,
   selectViewNode as selectViewNodeById,
 } from '@/domain/selectors';
+import {
+  clampDockSplitWidth,
+  clampDockWidth,
+  clampSidebarWidth,
+  clampSplitRatio,
+  DOCK_SPLIT_WIDTH_DEFAULT,
+  DOCK_WIDTH_DEFAULT,
+  loadPersistedLayoutSizes,
+  nextQuickViewTitle,
+  savePersistedLayoutSizes,
+  shouldAutoCollapseDockOnSplit,
+  SIDEBAR_WIDTH_DEFAULT,
+  SPLIT_RATIO_DEFAULT,
+} from './workspaceLayout';
+import { loadStoredLanguage, resolveLanguage, saveStoredLanguage, tr } from '@/i18n';
 import { dayKeyOfTimestamp, todayKey, toTimestamp } from '@/lib/date';
 import {
   cardLabel,
   UNCATEGORIZED_LIB_ID,
   type AiPrefs,
+  type AppLanguage,
   type AppTab,
   type BoardAnchor,
+  type BoardEdgeArrow,
+  type BoardEdgeStyle,
+  type BoardTextNode,
   type Card,
+  type CardPropertyDef,
+  type CardPropertyValue,
   type CaptureTarget,
   type CrystalDb,
   type CustomCardTemplate,
@@ -196,6 +254,7 @@ import {
   type MindmapLayoutMode,
   type MindmapStyleConfig,
   type NodeColor,
+  type NodeMarker,
   type NoteCard,
   type PdfAnchorRect,
   type PdfViewConfig,
@@ -204,6 +263,7 @@ import {
   type RichBlock,
   type RichDoc,
   type SectionColor,
+  type SidebarExtensionFlag,
   type ThemeMode,
   type UiMode,
   type ViewCardItem,
@@ -227,6 +287,18 @@ export type EditorMode = 'full' | 'peek';
 /** 桌面右栏模式：伴随编辑 / 信息与反链 / Lumir AI / 宽屏并排 / 收起 */
 export type DesktopRightDock = 'editor' | 'info' | 'ai' | 'split' | 'closed';
 
+/** 窗口灵活分屏方向 / 窗格标识 / 布局预设 */
+export type SplitDirection = 'horizontal' | 'vertical';
+export type SplitPaneId = 'primary' | 'secondary';
+export type LayoutPreset = 'focus' | 'standard' | 'split' | 'three-col';
+
+export interface WorkspaceSplitState {
+  direction: SplitDirection;
+  ratio: number;
+  secondaryRoute: WorkspaceRoute;
+  activePane: SplitPaneId;
+}
+
 /** 空间视图呈现模式：原生画布 / 顺序阅读成文（Assemble View） */
 export type ViewDisplayMode = 'canvas' | 'assemble';
 
@@ -244,6 +316,9 @@ export type WorkspaceRoute =
   | { kind: 'ai'; threadId?: string | null }
   | { kind: 'graph'; libraryId?: string | null }
   | { kind: 'review'; date?: string | null }
+  | { kind: 'tasks'; libraryId?: string | null }
+  | { kind: 'flashcards'; deckCardId?: string | null }
+  | { kind: 'calendar'; libraryId?: string | null }
   | { kind: 'module'; moduleId: CoreModuleId };
 
 /** 最近访问记录项（供起始页 4 格卡片与 ⌘K 快速回访） */
@@ -410,14 +485,23 @@ export interface UiState {
   desktopSidebarOpen: boolean;
   /** 桌面工作台：右侧伴随栏模式（伴随编辑 / Lumir AI / 宽屏并排 / 收起） */
   desktopRightDock: DesktopRightDock;
+  /** 桌面工作台：左侧边栏宽度（持久化） */
+  sidebarWidth: number;
+  /** 桌面工作台：右侧伴随栏单栏宽度（持久化） */
+  dockWidth: number;
+  /** 桌面工作台：右侧伴随栏宽屏并排宽度（持久化） */
+  dockSplitWidth: number;
+  /** 桌面工作台：主工作区灵活分屏状态（null = 单栏） */
+  splitPane: WorkspaceSplitState | null;
   /** 本地底层存储模式 */
   storageKind: RepositoryKind;
   /** Tauri 本地 Vault 路径（仅 tauri-fs 模式有值） */
   vaultPath: string | null;
-  /** WebDAV 同步状态 */
+  /** 远程同步状态（WebDAV / S3 对象存储） */
   webdavSyncStatus: WebDavSyncStatus;
   webdavSyncMessage: string | null;
   webdavLastSyncedAt: number | null;
+  remoteSyncProvider: SyncProvider;
   /** 空间视图呈现模式：画布 / 顺序阅读成文 */
   viewDisplayMode: ViewDisplayMode;
   /** PDF 视图当前正在阅读的页码（供 Lumir AI 读取页码上下文） */
@@ -470,6 +554,8 @@ export interface ViewModel {
 }
 
 const MAX_HISTORY = 30;
+
+const persistedLayout = loadPersistedLayoutSizes();
 
 const initialUi: UiState = {
   hydrated: false,
@@ -533,11 +619,16 @@ const initialUi: UiState = {
   settingsSection: 'general',
   desktopSidebarOpen: true,
   desktopRightDock: 'closed',
+  sidebarWidth: persistedLayout.sidebarWidth,
+  dockWidth: persistedLayout.dockWidth,
+  dockSplitWidth: persistedLayout.dockSplitWidth,
+  splitPane: null,
   storageKind: 'indexeddb',
   vaultPath: null,
   webdavSyncStatus: 'idle',
   webdavSyncMessage: null,
   webdavLastSyncedAt: null,
+  remoteSyncProvider: 'webdav',
   viewDisplayMode: 'canvas',
   activePdfPage: null,
   route: { kind: 'start' },
@@ -972,6 +1063,11 @@ export interface AppActions {
     libraryId?: string,
     folderId?: string | null,
   ): void;
+  /** 不弹窗快速新建视图（默认命名并直接进入画布） */
+  createQuickView(
+    viewType: Exclude<ViewType, 'pdf'>,
+    options?: { libraryId?: string; folderId?: string | null; title?: string; navigate?: boolean },
+  ): string | null;
   /** 移动视图到指定文件夹或主库根（支持跨主库移动） */
   moveViewToFolder(viewId: string, folderId: string | null, targetLibraryId?: string): void;
   renameView(viewId: string, title: string): void;
@@ -984,6 +1080,7 @@ export interface AppActions {
     page: number;
     anchorRect?: PdfAnchorRect;
     doc: RichDoc;
+    highlightColor?: 'amber' | 'jade' | 'accent' | 'rose';
   }): { card: NoteCard; item: ViewCardItem } | null;
   /** 轻提示 */
   showToast(message: string): void;
@@ -1005,7 +1102,37 @@ export interface AppActions {
     options?: { position?: 'after' | 'before'; openRenameSheet?: boolean; title?: string },
   ): string | null;
   renameViewNode(itemId: string, title: string, options?: { silent?: boolean }): void;
-  deleteViewNode(itemId: string): void;
+  deleteViewNode(itemId: string, mode?: 'legacy' | 'subtree' | 'promote-keep'): void;
+  addFloatingViewNode(viewId: string, title: string, pos: { x: number; y: number }): string | null;
+  insertParentViewNode(itemId: string, title?: string): string | null;
+  outdentViewNode(itemId: string): void;
+  updateViewNodeExtras(
+    itemId: string,
+    patch: {
+      note?: string | null;
+      labels?: string[] | null;
+      markers?: NodeMarker[] | null;
+      task?: 'todo' | 'done' | null;
+      callout?: string | null;
+      hyperlink?: string | null;
+      structure?: MindmapLayoutMode | null;
+      floatingPos?: { x: number; y: number } | null;
+    },
+  ): void;
+  addMindmapRelation(viewId: string, fromNodeId: string, toNodeId: string, label?: string, color?: NodeColor): void;
+  updateMindmapRelation(
+    viewId: string,
+    relationId: string,
+    patch: { label?: string | null; color?: NodeColor | null; dashed?: boolean },
+  ): void;
+  removeMindmapRelation(viewId: string, relationId: string): void;
+  addMindmapSummary(viewId: string, nodeIds: readonly string[], title?: string, color?: NodeColor): void;
+  updateMindmapSummary(viewId: string, summaryId: string, patch: { title?: string; color?: NodeColor | null }): void;
+  removeMindmapSummary(viewId: string, summaryId: string): void;
+  addMindmapBoundary(viewId: string, nodeIds: readonly string[], title?: string, color?: SectionColor): void;
+  updateMindmapBoundary(viewId: string, boundaryId: string, patch: { title?: string | null; color?: SectionColor }): void;
+  removeMindmapBoundary(viewId: string, boundaryId: string): void;
+  importMindmapOutline(viewId: string, parentNodeId: string, rawText: string): number;
   toggleViewNodeCollapse(itemId: string): void;
   setViewNodeColor(itemId: string, color: NodeColor | null): void;
   updateViewNodeStyle(itemId: string, patch: ViewNodeStylePatch): void;
@@ -1028,7 +1155,9 @@ export interface AppActions {
   openRenameItem(itemId: string): void;
   closeRenameItem(): void;
 
-  // 外观主题 / 字体 / 阅读排版 / 界面模式 / 标签
+  // 外观主题 / 字体 / 阅读排版 / 界面模式 / 语言 / 标签
+  /** 界面语言：简体中文 / English */
+  setLanguage(lang: AppLanguage): void;
   /** 字体：跟随系统（默认）/ 晶体字体 / 书卷衬线 */
   setFontMode(mode: FontMode): void;
   /** 主题：浅色 / 墨夜深色 / 护眼羊皮 / 跟随系统 */
@@ -1139,11 +1268,28 @@ export interface AppActions {
   setAiModel(model: string): void;
   setAiBaseUrl(baseUrl: string): void;
   setAiPrefs(patch: Partial<AiPrefs>): void;
-  // 桌面工作台导航与右栏控制
+  // 桌面工作台导航、右栏控制与灵活分屏布局
   openAllStream(): void;
   openLibrariesOverview(): void;
   toggleDesktopSidebar(): void;
   setDesktopRightDock(mode: DesktopRightDock): void;
+  /** 在右侧伴随栏已打开时静默切换预览卡片（不强开关闭的栏，不改分屏/AI状态） */
+  syncDockCard(cardId: string | null): void;
+  setSidebarWidth(width: number): void;
+  setDockWidth(width: number): void;
+  setDockSplitWidth(width: number): void;
+  openSplitPane(
+    direction?: SplitDirection,
+    targetRoute?: WorkspaceRoute,
+    options?: { placement?: 'primary' | 'secondary' },
+  ): void;
+  closeSplitPane(keep?: SplitPaneId): void;
+  setSplitDirection(direction: SplitDirection): void;
+  setSplitRatio(ratio: number): void;
+  setActiveSplitPane(pane: SplitPaneId): void;
+  swapSplitPanes(): void;
+  applyLayoutPreset(preset: LayoutPreset): void;
+  resetLayoutSizes(): void;
   exportData(): void;
   resetStarter(): void;
   resetSeed(): void;
@@ -1151,7 +1297,10 @@ export interface AppActions {
   // P0-1 本地 Vault 与 WebDAV 同步
   switchToVault(path: string, mode: 'migrate' | 'open'): Promise<boolean>;
   disconnectVault(): Promise<boolean>;
-  syncWebDav(resolution?: 'force_push' | 'force_pull'): Promise<boolean>;
+  syncWebDav(
+    resolution?: 'force_push' | 'force_pull',
+    options?: { silent?: boolean },
+  ): Promise<boolean>;
   // P0-2 顺序阅读 / 成文模式
   setViewDisplayMode(mode: ViewDisplayMode): void;
   // P1-3 PDF 当前阅读页码同步（供 AI 上下文）
@@ -1159,7 +1308,10 @@ export interface AppActions {
   // P1-4 键盘流 [[ 双链快捷新建卡片（返回新建卡片 ID）
   createQuickNoteCard(title: string): string | null;
   // Lumir 2.0 统一路由、历史导航、文档标题样式、主库图标与扩展开关
-  navigate(nextRoute: WorkspaceRoute, options?: { pushHistory?: boolean; openViewOptions?: OpenViewOptions }): void;
+  navigate(
+    nextRoute: WorkspaceRoute,
+    options?: { pushHistory?: boolean; openViewOptions?: OpenViewOptions; targetPane?: SplitPaneId },
+  ): void;
   navBack(): void;
   navForward(): void;
   openStartPage(): void;
@@ -1171,8 +1323,79 @@ export interface AppActions {
   openInfoDock(cardId?: string): void;
   setAiActiveThreadId(threadId: string | null): void;
   setCardTitleStyle(cardId: string, patch: { titleColor?: DocTitleColor; titleAlign?: DocTitleAlign }): void;
+  updateCardMeta(
+    cardId: string,
+    patch: {
+      icon?: string | null;
+      cover?: string | null;
+      aliases?: string[] | null;
+      properties?: Record<string, CardPropertyValue | null | undefined>;
+    },
+  ): void;
+  updateLibraryPropertySchema(libraryId: string, schema: readonly CardPropertyDef[]): void;
+  updateKanbanColumnMeta(
+    viewId: string,
+    columnKey: string,
+    patch: { color?: SectionColor | null; wipLimit?: number | null; collapsed?: boolean },
+  ): void;
+  reorderViewColumns(viewId: string, orderedColumns: readonly string[]): void;
+  addKanbanCard(viewId: string, columnKey: string, title: string): void;
+  updateKanbanViewConfig(viewId: string, patch: { kanbanShowCover?: boolean; kanbanVisibleProps?: string[] }): void;
+  linkUnlinkedMention(sourceCardId: string, targetCardId: string, matchedTerm: string): void;
+  openDailyNote(dateKey?: string): string | null;
+  createCardFromTemplate(input: {
+    markdown: string;
+    icon?: string;
+    libraryId?: string;
+    folderId?: string | null;
+    properties?: Record<string, CardPropertyValue>;
+    openEditor?: boolean;
+  }): string | null;
+  batchUpdateCardProperties(
+    updates: ReadonlyArray<{
+      cardId: string;
+      properties: Record<string, CardPropertyValue | null | undefined>;
+    }>,
+    toastMsg?: string,
+  ): number;
+  openTasksHub(libraryId?: string | null): void;
+  openFlashcardsReview(deckCardId?: string | null): void;
+  openCalendarView(libraryId?: string | null): void;
+  toggleCardTask(cardId: string, blockId: string, checked?: boolean): boolean;
+  quickAddTaskToToday(text: string): boolean;
+  createFlashcardDeckFromDrafts(input: {
+    title: string;
+    cards: readonly GeneratedFlashcardDraft[];
+    libraryId?: string;
+    targetDeckCardId?: string | null;
+    sourceCardId?: string;
+    model?: string;
+    openReview?: boolean;
+  }): string | null;
+  commitImportedDb(nextDb: CrystalDb, toastMsg: string): void;
+  updateBoardEdgeStyle(
+    viewId: string,
+    edgeId: string,
+    patch: {
+      label?: string | null;
+      style?: BoardEdgeStyle;
+      dashed?: boolean;
+      arrow?: BoardEdgeArrow;
+      color?: SectionColor | null;
+    },
+  ): void;
+  setBoardCardColor(itemId: string, color: SectionColor | null): void;
+  alignBoardItems(
+    viewId: string,
+    itemIds: readonly string[],
+    alignment: BoardAlignmentKind,
+    measuredHeights?: Readonly<Record<string, number>>,
+  ): void;
+  addBoardTextNode(viewId: string, input: Omit<BoardTextNode, 'id'>): string | null;
+  updateBoardTextNode(viewId: string, nodeId: string, patch: Partial<Omit<BoardTextNode, 'id' | 'kind'>>): void;
+  removeBoardTextNode(viewId: string, nodeId: string): void;
   setLibraryIcon(libraryId: string, icon: string): void;
-  setExtensionFlag(flag: 'showAiInSidebar' | 'enableDailyReview' | 'enableGraphView', enabled: boolean): void;
+  setExtensionFlag(flag: SidebarExtensionFlag, enabled: boolean): void;
 }
 
 export interface AppContextValue {
@@ -1213,6 +1436,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pendingSaveDelayRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const lastSavedRef = useRef<CrystalDb | null>(null);
+  const lastSyncedContentDbRef = useRef<CrystalDb | null>(null);
+  const lastWebDavAttemptAtRef = useRef<number>(0);
+  const externalSyncingRef = useRef<boolean>(false);
+  const closingRef = useRef<boolean>(false);
+  const webDavConfigRef = useRef<WebDavConfig | null>(null);
+  const [webDavConfigRev, setWebDavConfigRev] = useState(0);
   /** 本次打开编辑器后是否已压过快照：第一次编辑可撤销，之后的自动保存不刷历史栈 */
   const editorCheckpointRef = useRef(false);
   const latestRef = useRef(state);
@@ -1299,9 +1528,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
           await repo.replaceAll(db);
           lastSavedRef.current = db;
         }
+        if (!db.prefs.language) {
+          const storedLang = loadStoredLanguage();
+          if (storedLang) {
+            db = setPrefs(db, { language: storedLang });
+          }
+        }
         if (cancelled) return;
         // 只有"读成功"后才把仓储交给后续落盘；装载窗口内的 flush 不得写盘
         repoRef.current = repo;
+        if (repo.kind === 'tauri-fs') {
+          lastSyncedContentDbRef.current = db;
+        }
         dispatch({
           type: 'hydrate',
           db,
@@ -1572,7 +1810,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       const library = selectLibrary(nextDb, libraryId);
       issueToast(
         libraryId === UNCATEGORIZED_LIB_ID || !library
-          ? `已存入「待归库」（今日第 ${todayAfter} 条）`
+          ? `已存入「收集箱」（今日第 ${todayAfter} 条）`
           : `已存入「${library.title}」（今日第 ${todayAfter} 条）`,
       );
     },
@@ -1645,6 +1883,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
         return b.kind === 'graph' && (a.libraryId ?? null) === (b.libraryId ?? null);
       case 'review':
         return b.kind === 'review' && (a.date ?? null) === (b.date ?? null);
+      case 'tasks':
+        return b.kind === 'tasks' && (a.libraryId ?? null) === (b.libraryId ?? null);
+      case 'flashcards':
+        return b.kind === 'flashcards' && (a.deckCardId ?? null) === (b.deckCardId ?? null);
+      case 'calendar':
+        return b.kind === 'calendar' && (a.libraryId ?? null) === (b.libraryId ?? null);
       case 'module':
         return b.kind === 'module' && a.moduleId === b.moduleId;
     }
@@ -1683,6 +1927,50 @@ function formatQuickCaptureMarkdown(raw: string): string {
     [routesEqual],
   );
 
+  const routeSecondary = useCallback(
+    (nextRoute: WorkspaceRoute): boolean => {
+      const latest = latestRef.current;
+      const sp = latest.ui.splitPane;
+      if (!sp || sp.activePane !== 'secondary') return false;
+
+      if (
+        nextRoute.kind === 'doc' &&
+        latest.ui.route.kind === 'doc' &&
+        latest.ui.route.cardId === nextRoute.cardId
+      ) {
+        patchUi({ splitPane: { ...sp, activePane: 'primary' } });
+        issueToast(
+          tr(
+            resolveLanguage(latest.db.prefs),
+            '此文档已在左侧主窗格打开，已切换焦点',
+            'This note is already open in the primary pane',
+          ),
+        );
+        return true;
+      }
+
+      if (nextRoute.kind === 'doc') {
+        const nextRecent = recordRecentVisit('doc', nextRoute.cardId);
+        patchUi({
+          recentItems: nextRecent,
+          splitPane: { ...sp, secondaryRoute: nextRoute, activePane: 'secondary' },
+        });
+      } else if (nextRoute.kind === 'view') {
+        const nextRecent = recordRecentVisit('view', nextRoute.viewId);
+        patchUi({
+          recentItems: nextRecent,
+          splitPane: { ...sp, secondaryRoute: nextRoute, activePane: 'secondary' },
+        });
+      } else {
+        patchUi({
+          splitPane: { ...sp, secondaryRoute: nextRoute, activePane: 'secondary' },
+        });
+      }
+      return true;
+    },
+    [issueToast, patchUi, recordRecentVisit],
+  );
+
   const openEditor = useCallback(
     (
       cardId: string,
@@ -1699,6 +1987,28 @@ function formatQuickCaptureMarkdown(raw: string): string {
           ? latest.ui.editorMode
           : mode ?? 'full';
       const focusBlockId = options?.focusBlockId?.trim() || null;
+
+      if (resolvedMode === 'full' && latest.ui.splitPane?.activePane === 'secondary') {
+        routeSecondary({ kind: 'doc', cardId });
+        return;
+      }
+
+      if (
+        resolvedMode === 'full' &&
+        latest.ui.splitPane &&
+        latest.ui.splitPane.secondaryRoute.kind === 'doc' &&
+        latest.ui.splitPane.secondaryRoute.cardId === cardId
+      ) {
+        patchUi({ splitPane: { ...latest.ui.splitPane, activePane: 'secondary' } });
+        issueToast(
+          tr(
+            resolveLanguage(latest.db.prefs),
+            '此文档已在分屏窗格打开，已切换焦点',
+            'This note is already open in the split pane',
+          ),
+        );
+        return;
+      }
 
       // 沉浸文档页内打开「侧栏编辑」（mode='peek'）：保持中央主文档不动，在右侧独立对照栏打开目标卡片
       if (resolvedMode === 'peek' && latest.ui.route.kind === 'doc') {
@@ -1821,6 +2131,37 @@ function formatQuickCaptureMarkdown(raw: string): string {
       aiSheetOpen: nextDock === 'ai',
     });
   }, [patchUi]);
+
+  const syncDockCard = useCallback(
+    (cardId: string | null) => {
+      const latest = latestRef.current;
+      if (latest.ui.route.kind === 'doc') return;
+      const dock = latest.ui.desktopRightDock;
+      if (dock === 'closed' || dock === 'ai') return;
+      if (cardId === null) {
+        if (latest.ui.editorCardId === null) return;
+        patchUi({
+          editorCardId: null,
+          editorFocusBlockId: null,
+          editorMode: 'peek',
+        });
+        return;
+      }
+      const card = selectCard(latest.db, cardId);
+      if (!card || card.triageStatus === 'trashed') return;
+      if (latest.ui.editorCardId === cardId && latest.ui.editorMode === 'peek') return;
+      const nextRecent = recordRecentVisit('doc', cardId);
+      patchUi({
+        editorCardId: cardId,
+        editorMode: 'peek',
+        editorFocusBlockId: null,
+        peekCardId: null,
+        peekFocusBlockId: null,
+        recentItems: nextRecent,
+      });
+    },
+    [patchUi, recordRecentVisit],
+  );
 
   const extractBlocksToNewCard = useCallback(
     (sourceCardId: string, options: ExtractBlocksOptions): string | null => {
@@ -2216,7 +2557,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       if (options?.openEditor !== false) {
         openEditor(card.id, 'peek');
         const library = selectLibrary(nextDb, libraryId);
-        issueToast(`已新建交互卡「${card.payload.title}」，存入「${library?.title ?? '待归库'}」`, true);
+        issueToast(`已新建交互卡「${card.payload.title}」，存入「${library?.isSystem ? '收集箱' : (library?.title ?? '收集箱')}」`, true);
       } else {
         issueToast(`已插入交互组件「${card.payload.title}」`, true);
       }
@@ -2325,7 +2666,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         : undefined;
       issueToast(
         library.isSystem
-          ? '已移回「待归库」'
+          ? '已移回「收集箱」'
           : targetFolder
             ? `已归入「${library.title} / ${targetFolder.title}」`
             : `已归入「${library.title}」`,
@@ -3189,6 +3530,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
       }
       const mode: ViewDisplayMode = options?.mode ?? 'canvas';
       const nextRoute: WorkspaceRoute = { kind: 'view', viewId: targetView.id, mode };
+      if (routeSecondary(nextRoute)) {
+        return;
+      }
       const nextRecent = recordRecentVisit('view', targetView.id);
       patchUi({
         route: nextRoute,
@@ -3790,12 +4134,25 @@ function formatQuickCaptureMarkdown(raw: string): string {
       folderId?: string | null,
     ) => {
       const current = latestRef.current;
+      const lang = resolveLanguage(current.db.prefs);
       const trimmed = title.trim();
       if (!trimmed) return;
       const nav = resolveNavContext(current.db);
-      const targetLibraryId = libraryId ?? nav.currentVaultId;
+      const fallbackLibId = selectUserLibraries(current.db)[0]?.id;
+      const targetLibraryId =
+        libraryId && libraryId !== UNCATEGORIZED_LIB_ID
+          ? libraryId
+          : nav.currentVaultId !== UNCATEGORIZED_LIB_ID
+            ? nav.currentVaultId
+            : fallbackLibId ?? UNCATEGORIZED_LIB_ID;
       if (targetLibraryId === UNCATEGORIZED_LIB_ID) {
-        errorToast('「未归类」是暂存库：先归库到主库，再建视图');
+        errorToast(
+          tr(
+            lang,
+            '「未归类」是暂存库：先归库到主库，再建视图',
+            'Inbox is temporary: move notes to a library before creating a view',
+          ),
+        );
         return;
       }
       const created = createView(current.db, {
@@ -3807,16 +4164,29 @@ function formatQuickCaptureMarkdown(raw: string): string {
       });
       dismissTransientForNav();
       commit(created.db, true);
+      const nextRoute: WorkspaceRoute = { kind: 'view', viewId: created.view.id, mode: 'canvas' };
+      const nextRecent = recordRecentVisit('view', created.view.id);
+      const inSecondary = current.ui.splitPane?.activePane === 'secondary';
       patchUi({
         newViewOpen: false,
-        desktopLibrariesView: false,
-        desktopGraphView: false,
-        desktopTrashView: false,
-        activeModuleId: null,
-        desktopStreamAll: false,
-        activeTab: 'views',
-        isViewCanvasOpen: true,
-        viewDisplayMode: 'canvas',
+        newViewDefaultFolderId: null,
+        recentItems: nextRecent,
+        ...(inSecondary && current.ui.splitPane
+          ? {
+              splitPane: { ...current.ui.splitPane, secondaryRoute: nextRoute, activePane: 'secondary' },
+            }
+          : {
+              route: nextRoute,
+              ...pushRouteHistory(nextRoute, true),
+              desktopLibrariesView: false,
+              desktopGraphView: false,
+              desktopTrashView: false,
+              activeModuleId: null,
+              desktopStreamAll: false,
+              activeTab: 'views',
+              isViewCanvasOpen: true,
+              viewDisplayMode: 'canvas',
+            }),
       });
       patchPrefs({
         activeTab: 'views',
@@ -3834,15 +4204,100 @@ function formatQuickCaptureMarkdown(raw: string): string {
       });
       const typeLabel =
         viewType === 'mindmap'
-          ? '导图'
+          ? tr(lang, '导图', 'Mind Map')
           : viewType === 'board'
-            ? '白板'
+            ? tr(lang, '白板', 'Whiteboard')
             : viewType === 'pdf'
-              ? 'PDF 视图'
-              : '看板';
-      issueToast(`已新建${typeLabel}「${trimmed}」`);
+              ? tr(lang, 'PDF 视图', 'PDF View')
+              : tr(lang, '看板', 'Kanban');
+      issueToast(
+        lang === 'en' ? `Created ${typeLabel} "${trimmed}"` : `已新建${typeLabel}「${trimmed}」`,
+      );
     },
-    [commit, dismissTransientForNav, errorToast, issueToast, patchPrefs, patchUi],
+    [commit, dismissTransientForNav, errorToast, issueToast, patchPrefs, patchUi, pushRouteHistory, recordRecentVisit],
+  );
+
+  const createQuickView = useCallback(
+    (
+      viewType: Exclude<ViewType, 'pdf'>,
+      options?: { libraryId?: string; folderId?: string | null; title?: string; navigate?: boolean },
+    ): string | null => {
+      const current = latestRef.current;
+      const lang = resolveLanguage(current.db.prefs);
+      const nav = resolveNavContext(current.db);
+      const fallbackLibId = selectUserLibraries(current.db)[0]?.id;
+      const targetLibraryId =
+        options?.libraryId && options.libraryId !== UNCATEGORIZED_LIB_ID
+          ? options.libraryId
+          : nav.currentVaultId !== UNCATEGORIZED_LIB_ID
+            ? nav.currentVaultId
+            : fallbackLibId ?? UNCATEGORIZED_LIB_ID;
+      if (targetLibraryId === UNCATEGORIZED_LIB_ID || !selectLibrary(current.db, targetLibraryId)) {
+        errorToast(
+          tr(
+            lang,
+            '请先创建一个主库，再新建白板',
+            'Create a library first before adding a whiteboard',
+          ),
+        );
+        return null;
+      }
+      const title =
+        options?.title?.trim() ||
+        nextQuickViewTitle(current.db.views, targetLibraryId, viewType, lang);
+      const created = createView(current.db, {
+        libraryId: targetLibraryId,
+        folderId: options?.folderId ?? null,
+        title,
+        viewType,
+      });
+      if (options?.navigate === false) {
+        commit(created.db, true);
+        return created.view.id;
+      }
+      dismissTransientForNav();
+      commit(created.db, true);
+      const nextRoute: WorkspaceRoute = { kind: 'view', viewId: created.view.id, mode: 'canvas' };
+      const nextRecent = recordRecentVisit('view', created.view.id);
+      const inSecondary = current.ui.splitPane?.activePane === 'secondary';
+      patchUi({
+        newViewOpen: false,
+        newViewDefaultFolderId: null,
+        recentItems: nextRecent,
+        ...(inSecondary && current.ui.splitPane
+          ? {
+              splitPane: { ...current.ui.splitPane, secondaryRoute: nextRoute, activePane: 'secondary' },
+            }
+          : {
+              route: nextRoute,
+              ...pushRouteHistory(nextRoute, true),
+              desktopLibrariesView: false,
+              desktopGraphView: false,
+              desktopTrashView: false,
+              activeModuleId: null,
+              desktopStreamAll: false,
+              activeTab: 'views',
+              isViewCanvasOpen: true,
+              viewDisplayMode: 'canvas',
+            }),
+      });
+      patchPrefs({
+        activeTab: 'views',
+        activeLibraryId: targetLibraryId,
+        activeViewId: created.view.id,
+        selectedNodeId:
+          viewType === 'mindmap'
+            ? (created.db.viewItems.find(
+                (item) =>
+                  item.itemKind === 'node' &&
+                  item.viewId === created.view.id &&
+                  !item.parentItemId,
+              )?.id ?? null)
+            : null,
+      });
+      return created.view.id;
+    },
+    [commit, dismissTransientForNav, errorToast, patchPrefs, patchUi, pushRouteHistory, recordRecentVisit],
   );
 
   const setPdfViewPage = useCallback(
@@ -3854,7 +4309,13 @@ function formatQuickCaptureMarkdown(raw: string): string {
   );
 
   const createPdfExcerptCard = useCallback(
-    (input: { viewId: string; page: number; anchorRect?: PdfAnchorRect; doc: RichDoc }) => {
+    (input: {
+      viewId: string;
+      page: number;
+      anchorRect?: PdfAnchorRect;
+      doc: RichDoc;
+      highlightColor?: 'amber' | 'jade' | 'accent' | 'rose';
+    }) => {
       const created = createPdfExcerptCardOp(latestRef.current.db, input);
       if (!created) return null;
       commit(created.db, true);
@@ -4069,20 +4530,622 @@ function formatQuickCaptureMarkdown(raw: string): string {
   );
 
   const deleteViewNode = useCallback(
-    (itemId: string) => {
+    (itemId: string, mode: 'legacy' | 'subtree' | 'promote-keep' = 'legacy') => {
       const db = latestRef.current.db;
       const node = db.viewItems.find((item) => item.id === itemId);
-      if (!node || node.itemKind !== 'node' || !node.parentItemId) {
-        errorToast('根分支不能删除；要删整张导图请到设置里删视图');
+      if (!node || node.itemKind !== 'node' || (!node.parentItemId && !node.isFloating)) {
+        errorToast('中心根分支不能删除；要删整张导图请到设置里删视图');
         return;
       }
-      const next = deleteViewNodeOp(db, itemId);
+      const next = deleteViewNodeOp(db, itemId, mode);
       commit(next, true);
       patchUi({ renamingItemId: null });
-      patchPrefs({ selectedNodeId: node.parentItemId });
+      patchPrefs({ selectedNodeId: node.parentItemId ?? null });
       issueToast('已删除分支，卡片仍在主库', true);
     },
     [commit, errorToast, issueToast, patchPrefs, patchUi],
+  );
+
+  const addFloatingViewNode = useCallback(
+    (viewId: string, title: string, pos: { x: number; y: number }): string | null => {
+      const res = addFloatingViewNodeOp(latestRef.current.db, viewId, title, pos);
+      if (!res.node) return null;
+      commit(res.db, true);
+      return res.node.id;
+    },
+    [commit],
+  );
+
+  const insertParentViewNode = useCallback(
+    (itemId: string, title = '新父主题'): string | null => {
+      const res = insertParentViewNodeOp(latestRef.current.db, itemId, title);
+      if (!res.node) return null;
+      commit(res.db, true);
+      return res.node.id;
+    },
+    [commit],
+  );
+
+  const outdentViewNode = useCallback(
+    (itemId: string) => {
+      const db = latestRef.current.db;
+      const next = outdentViewNodeOp(db, itemId);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const updateViewNodeExtras = useCallback(
+    (
+      itemId: string,
+      patch: {
+        note?: string | null;
+        labels?: string[] | null;
+        markers?: NodeMarker[] | null;
+        task?: 'todo' | 'done' | null;
+        callout?: string | null;
+        hyperlink?: string | null;
+        structure?: MindmapLayoutMode | null;
+        floatingPos?: { x: number; y: number } | null;
+      },
+    ) => {
+      const db = latestRef.current.db;
+      const next = updateViewNodeExtrasOp(db, itemId, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const addMindmapRelation = useCallback(
+    (viewId: string, fromNodeId: string, toNodeId: string, label?: string, color?: NodeColor) => {
+      const db = latestRef.current.db;
+      const next = addMindmapRelationOp(db, viewId, fromNodeId, toNodeId, label, color);
+      if (next === db) return;
+      commit(next, true);
+      issueToast('已创建跨分支关联线', true);
+    },
+    [commit, issueToast],
+  );
+
+  const updateMindmapRelation = useCallback(
+    (viewId: string, relationId: string, patch: { label?: string | null; color?: NodeColor | null; dashed?: boolean }) => {
+      const db = latestRef.current.db;
+      const next = updateMindmapRelationOp(db, viewId, relationId, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const removeMindmapRelation = useCallback(
+    (viewId: string, relationId: string) => {
+      const db = latestRef.current.db;
+      const next = removeMindmapRelationOp(db, viewId, relationId);
+      if (next === db) return;
+      commit(next, true);
+      issueToast('已删除关联线', true);
+    },
+    [commit, issueToast],
+  );
+
+  const addMindmapSummary = useCallback(
+    (viewId: string, nodeIds: readonly string[], title = '概要', color?: NodeColor) => {
+      const db = latestRef.current.db;
+      const next = addMindmapSummaryOp(db, viewId, nodeIds, title, color);
+      if (next === db) return;
+      commit(next, true);
+      issueToast('已添加概要括号', true);
+    },
+    [commit, issueToast],
+  );
+
+  const updateMindmapSummary = useCallback(
+    (viewId: string, summaryId: string, patch: { title?: string; color?: NodeColor | null }) => {
+      const db = latestRef.current.db;
+      const next = updateMindmapSummaryOp(db, viewId, summaryId, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const removeMindmapSummary = useCallback(
+    (viewId: string, summaryId: string) => {
+      const db = latestRef.current.db;
+      const next = removeMindmapSummaryOp(db, viewId, summaryId);
+      if (next === db) return;
+      commit(next, true);
+      issueToast('已删除概要', true);
+    },
+    [commit, issueToast],
+  );
+
+  const addMindmapBoundary = useCallback(
+    (viewId: string, nodeIds: readonly string[], title?: string, color: SectionColor = 'indigo') => {
+      const db = latestRef.current.db;
+      const next = addMindmapBoundaryOp(db, viewId, nodeIds, title, color);
+      if (next === db) return;
+      commit(next, true);
+      issueToast('已添加外框分组', true);
+    },
+    [commit, issueToast],
+  );
+
+  const updateMindmapBoundary = useCallback(
+    (viewId: string, boundaryId: string, patch: { title?: string | null; color?: SectionColor }) => {
+      const db = latestRef.current.db;
+      const next = updateMindmapBoundaryOp(db, viewId, boundaryId, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const removeMindmapBoundary = useCallback(
+    (viewId: string, boundaryId: string) => {
+      const db = latestRef.current.db;
+      const next = removeMindmapBoundaryOp(db, viewId, boundaryId);
+      if (next === db) return;
+      commit(next, true);
+      issueToast('已删除外框', true);
+    },
+    [commit, issueToast],
+  );
+
+  const importMindmapOutline = useCallback(
+    (viewId: string, parentNodeId: string, rawText: string): number => {
+      const res = importMindmapOutlineOp(latestRef.current.db, viewId, parentNodeId, rawText);
+      if (res.createdNodeIds.length === 0) return 0;
+      commit(res.db, true);
+      issueToast(`已粘贴导入 ${res.createdNodeIds.length} 个导图主题`, true);
+      return res.createdNodeIds.length;
+    },
+    [commit, issueToast],
+  );
+
+  const updateCardMeta = useCallback(
+    (
+      cardId: string,
+      patch: {
+        icon?: string | null;
+        cover?: string | null;
+        aliases?: string[] | null;
+        properties?: Record<string, CardPropertyValue | null | undefined>;
+      },
+    ) => {
+      const db = latestRef.current.db;
+      const next = updateCardMetaOp(db, cardId, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const updateLibraryPropertySchema = useCallback(
+    (libraryId: string, schema: readonly CardPropertyDef[]) => {
+      const db = latestRef.current.db;
+      const next = updateLibraryPropertySchemaOp(db, libraryId, schema);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const updateKanbanColumnMeta = useCallback(
+    (viewId: string, columnKey: string, patch: { color?: SectionColor | null; wipLimit?: number | null; collapsed?: boolean }) => {
+      const db = latestRef.current.db;
+      const next = updateKanbanColumnMetaOp(db, viewId, columnKey, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const reorderViewColumns = useCallback(
+    (viewId: string, orderedColumns: readonly string[]) => {
+      const db = latestRef.current.db;
+      const next = reorderViewColumnsOp(db, viewId, orderedColumns);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const addKanbanCard = useCallback(
+    (viewId: string, columnKey: string, title: string) => {
+      const res = addKanbanCardOp(latestRef.current.db, viewId, columnKey, title);
+      if (!res.card) return;
+      commit(res.db, true);
+      issueToast(`已添加到「${columnKey}」`, true);
+    },
+    [commit, issueToast],
+  );
+
+  const updateKanbanViewConfig = useCallback(
+    (viewId: string, patch: { kanbanShowCover?: boolean; kanbanVisibleProps?: string[] }) => {
+      const db = latestRef.current.db;
+      const next = updateKanbanViewConfigOp(db, viewId, patch);
+      if (next === db) return;
+      commit(next, false);
+    },
+    [commit],
+  );
+
+  const linkUnlinkedMention = useCallback(
+    (sourceCardId: string, targetCardId: string, matchedTerm: string) => {
+      const db = latestRef.current.db;
+      const next = linkUnlinkedMentionOp(db, sourceCardId, targetCardId, matchedTerm);
+      if (next === db) return;
+      commit(next, true);
+      issueToast(`已将「${matchedTerm}」转为双向链接`, true);
+    },
+    [commit, issueToast],
+  );
+
+  const openDailyNote = useCallback(
+    (dateKey?: string): string | null => {
+      const day = dateKey || todayKey();
+      const db = latestRef.current.db;
+      const existing = db.cards.find(
+        (c) =>
+          c.triageStatus !== 'trashed' &&
+          c.cardType === 'note' &&
+          (cardLabel(c).trim() === day ||
+            cardLabel(c).trim().startsWith(`${day} `) ||
+            cardLabel(c).trim() === `${day} 日记` ||
+            c.properties?.dailyDate === day),
+      );
+      if (existing) {
+        patchUi({
+          route: { kind: 'doc', cardId: existing.id },
+          editorCardId: existing.id,
+          editorMode: 'full',
+        });
+        return existing.id;
+      }
+      const libId =
+        db.prefs.activeLibraryId && db.libraries.some((l) => l.id === db.prefs.activeLibraryId)
+          ? db.prefs.activeLibraryId
+          : UNCATEGORIZED_LIB_ID;
+      const tpl = resolveDailyNoteTemplate();
+      const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(day)
+        ? new Date(`${day}T09:00:00`)
+        : new Date();
+      const lang = db.prefs.language === 'en' ? 'en' : 'zh';
+      const md = renderTemplateMarkdown(tpl.markdown, {
+        date: Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate,
+        title: day,
+        lang,
+      });
+      const card = makeRichNoteCard({
+        markdown: md,
+        capturedDate: toTimestamp(new Date()),
+        libraryId: libId,
+      });
+      let next = insertCard(db, card);
+      next = updateCardMetaOp(next, card.id, {
+        icon: tpl.icon || '📅',
+        properties: { ...(tpl.defaultProperties ?? {}), dailyDate: day, status: '进行中' },
+      });
+      commit(next, true);
+      patchUi({
+        route: { kind: 'doc', cardId: card.id },
+        editorCardId: card.id,
+        editorMode: 'full',
+      });
+      issueToast(`已创建今日日记 ${day}`, true);
+      return card.id;
+    },
+    [commit, issueToast, patchUi],
+  );
+
+  const createCardFromTemplate = useCallback(
+    (input: {
+      markdown: string;
+      icon?: string;
+      libraryId?: string;
+      folderId?: string | null;
+      properties?: Record<string, CardPropertyValue>;
+      openEditor?: boolean;
+    }): string | null => {
+      const db = latestRef.current.db;
+      const md = input.markdown.trim();
+      if (!md) return null;
+      const targetLibId =
+        input.libraryId && db.libraries.some((l) => l.id === input.libraryId)
+          ? input.libraryId
+          : db.prefs.activeLibraryId && db.libraries.some((l) => l.id === db.prefs.activeLibraryId)
+            ? db.prefs.activeLibraryId
+            : UNCATEGORIZED_LIB_ID;
+      const card = makeRichNoteCard({
+        markdown: md,
+        capturedDate: toTimestamp(new Date()),
+        libraryId: targetLibId,
+        folderId: targetLibId === UNCATEGORIZED_LIB_ID ? null : (input.folderId ?? null),
+      });
+      let next = insertCard(db, card);
+      if (input.icon || (input.properties && Object.keys(input.properties).length > 0)) {
+        next = updateCardMetaOp(next, card.id, {
+          ...(input.icon ? { icon: input.icon } : {}),
+          ...(input.properties ? { properties: input.properties } : {}),
+        });
+      }
+      commit(next, true);
+      if (input.openEditor !== false) {
+        patchUi({
+          route: { kind: 'doc', cardId: card.id },
+          editorCardId: card.id,
+          editorMode: 'full',
+        });
+      }
+      issueToast('已从模板新建笔记', true);
+      return card.id;
+    },
+    [commit, issueToast, patchUi],
+  );
+
+  const batchUpdateCardProperties = useCallback(
+    (
+      updates: ReadonlyArray<{
+        cardId: string;
+        properties: Record<string, CardPropertyValue | null | undefined>;
+      }>,
+      toastMsg?: string,
+    ): number => {
+      if (updates.length === 0) return 0;
+      let next = latestRef.current.db;
+      let count = 0;
+      for (const item of updates) {
+        const exists = next.cards.some((c) => c.id === item.cardId && c.triageStatus !== 'trashed');
+        if (!exists) continue;
+        next = updateCardMetaOp(next, item.cardId, { properties: item.properties });
+        count += 1;
+      }
+      if (count > 0) {
+        commit(next, true);
+        issueToast(toastMsg ?? `已批量更新 ${count} 张卡片属性`, true);
+      }
+      return count;
+    },
+    [commit, issueToast],
+  );
+
+  const toggleCardTask = useCallback(
+    (cardId: string, blockId: string, checked?: boolean): boolean => {
+      const db = latestRef.current.db;
+      const card = db.cards.find((c) => c.id === cardId && c.triageStatus !== 'trashed');
+      if (!card || card.cardType !== 'note') return false;
+      const res = toggleTaskInDoc(card.payload.doc, blockId, checked);
+      if (!res.changed) return false;
+      const next = updateCardDocOp(db, cardId, res.doc.blocks);
+      commit(next, true);
+      issueToast(res.nextChecked ? '已标记待办完成' : '已恢复为待办', true);
+      return true;
+    },
+    [commit, issueToast],
+  );
+
+  const quickAddTaskToToday = useCallback(
+    (text: string): boolean => {
+      const trimmed = text.trim();
+      if (!trimmed) return false;
+      const day = todayKey();
+      const db = latestRef.current.db;
+      const existing = db.cards.find(
+        (c) =>
+          c.triageStatus !== 'trashed' &&
+          c.cardType === 'note' &&
+          (cardLabel(c).trim() === day ||
+            cardLabel(c).trim().startsWith(`${day} `) ||
+            c.properties?.dailyDate === day),
+      );
+      const newTaskBlock: RichBlock = {
+        id: newId('blk'),
+        type: 'checkListItem',
+        props: { checked: false },
+        content: [{ type: 'text', text: trimmed, styles: {} }],
+      };
+      if (existing && existing.cardType === 'note') {
+        const nextBlocks = [...existing.payload.doc.blocks, newTaskBlock];
+        const next = updateCardDocOp(db, existing.id, nextBlocks);
+        commit(next, true);
+        issueToast(`已添加待办到 ${day}`, true);
+        return true;
+      }
+      const libId =
+        db.prefs.activeLibraryId && db.libraries.some((l) => l.id === db.prefs.activeLibraryId)
+          ? db.prefs.activeLibraryId
+          : UNCATEGORIZED_LIB_ID;
+      const card = makeRichNoteCard({
+        markdown: `# ${day}\n\n## 今日聚焦\n- [ ] ${trimmed}\n\n#每日日记`,
+        capturedDate: toTimestamp(new Date()),
+        libraryId: libId,
+      });
+      let next = insertCard(db, card);
+      next = updateCardMetaOp(next, card.id, {
+        icon: '📅',
+        properties: { dailyDate: day, status: '进行中' },
+      });
+      commit(next, true);
+      issueToast(`已创建今日日记并添加待办`, true);
+      return true;
+    },
+    [commit, issueToast],
+  );
+
+  const createFlashcardDeckFromDrafts = useCallback(
+    (input: {
+      title: string;
+      cards: readonly GeneratedFlashcardDraft[];
+      libraryId?: string;
+      targetDeckCardId?: string | null;
+      sourceCardId?: string;
+      model?: string;
+      openReview?: boolean;
+    }): string | null => {
+      if (input.cards.length === 0) return null;
+      const db = latestRef.current.db;
+
+      if (input.targetDeckCardId) {
+        const existingDeck = db.cards.find(
+          (c) =>
+            c.id === input.targetDeckCardId &&
+            c.triageStatus !== 'trashed' &&
+            c.cardType === 'interactive' &&
+            c.payload.widgetType === 'flashcard_deck',
+        );
+        if (existingDeck && existingDeck.cardType === 'interactive') {
+          const prevCards = existingDeck.payload.customConfig?.deck?.cards ?? [];
+          const merged = [
+            ...prevCards,
+            ...input.cards.map((d) => ({
+              id: d.id || newId('wgt'),
+              front: d.front,
+              back: d.back,
+              sourceCardId: d.sourceCardId || input.sourceCardId,
+            })),
+          ];
+          const next = updateInteractivePayloadOp(db, existingDeck.id, {
+            customConfig: { deck: { cards: merged } },
+          });
+          commit(next, true);
+          issueToast(`已向「${existingDeck.payload.title}」追加 ${input.cards.length} 张记忆卡`, true);
+          if (input.openReview) {
+            patchUi({ route: { kind: 'flashcards', deckCardId: existingDeck.id } });
+          }
+          return existingDeck.id;
+        }
+      }
+
+      const libId =
+        input.libraryId && db.libraries.some((l) => l.id === input.libraryId)
+          ? input.libraryId
+          : db.prefs.activeLibraryId && db.libraries.some((l) => l.id === db.prefs.activeLibraryId)
+            ? db.prefs.activeLibraryId
+            : UNCATEGORIZED_LIB_ID;
+      const isRemoteModel = Boolean(input.model && !input.model.startsWith('local'));
+      const newCard = makeInteractiveCard({
+        title: input.title.trim() || '主动回忆抽认卡组',
+        widgetType: 'flashcard_deck',
+        state: { currentIndex: 0 },
+        customConfig: {
+          deck: {
+            cards: input.cards.map((d) => ({
+              id: d.id || newId('wgt'),
+              front: d.front,
+              back: d.back,
+              sourceCardId: d.sourceCardId || input.sourceCardId,
+            })),
+          },
+        },
+        authorType: isRemoteModel ? 'ai_synthesized' : 'human',
+        ...(isRemoteModel
+          ? {
+              aiMeta: {
+                prompt: `从笔记生成 FSRS 记忆卡：${input.title}`,
+                sourceCardIds: input.sourceCardId ? [input.sourceCardId] : [],
+                model: input.model!,
+              },
+            }
+          : {}),
+        capturedDate: toTimestamp(new Date()),
+        libraryId: libId,
+      });
+      const next = insertCard(db, newCard);
+      commit(next, true);
+      issueToast(`已创建记忆卡组（${input.cards.length} 张）`, true);
+      if (input.openReview) {
+        patchUi({ route: { kind: 'flashcards', deckCardId: newCard.id } });
+      }
+      return newCard.id;
+    },
+    [commit, issueToast, patchUi],
+  );
+
+  const commitImportedDb = useCallback(
+    (nextDb: CrystalDb, toastMsg: string) => {
+      commit(nextDb, true);
+      issueToast(toastMsg, true);
+    },
+    [commit, issueToast],
+  );
+
+  const updateBoardEdgeStyle = useCallback(
+    (
+      viewId: string,
+      edgeId: string,
+      patch: {
+        label?: string | null;
+        style?: BoardEdgeStyle;
+        dashed?: boolean;
+        arrow?: BoardEdgeArrow;
+        color?: SectionColor | null;
+      },
+    ) => {
+      const db = latestRef.current.db;
+      const next = updateBoardEdgeOp(db, viewId, edgeId, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const setBoardCardColor = useCallback(
+    (itemId: string, color: SectionColor | null) => {
+      const db = latestRef.current.db;
+      const next = updateBoardCardItemOp(db, itemId, { cardColor: color });
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const alignBoardItems = useCallback(
+    (
+      viewId: string,
+      itemIds: readonly string[],
+      alignment: BoardAlignmentKind,
+      measuredHeights?: Readonly<Record<string, number>>,
+    ) => {
+      const db = latestRef.current.db;
+      const next = alignBoardItemsOp(db, viewId, itemIds, alignment, measuredHeights);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const addBoardTextNode = useCallback(
+    (viewId: string, input: Omit<BoardTextNode, 'id'>): string | null => {
+      const res = addBoardTextNodeOp(latestRef.current.db, viewId, input);
+      if (!res.node) return null;
+      commit(res.db, true);
+      return res.node.id;
+    },
+    [commit],
+  );
+
+  const updateBoardTextNode = useCallback(
+    (viewId: string, nodeId: string, patch: Partial<Omit<BoardTextNode, 'id' | 'kind'>>) => {
+      const db = latestRef.current.db;
+      const next = updateBoardTextNodeOp(db, viewId, nodeId, patch);
+      if (next === db) return;
+      commit(next, true);
+    },
+    [commit],
+  );
+
+  const removeBoardTextNode = useCallback(
+    (viewId: string, nodeId: string) => {
+      const db = latestRef.current.db;
+      const next = removeBoardTextNodeOp(db, viewId, nodeId);
+      if (next === db) return;
+      commit(next, true);
+      issueToast('已删除画布元素', true);
+    },
+    [commit, issueToast],
   );
 
   const toggleViewNodeCollapse = useCallback(
@@ -4300,8 +5363,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
   );
 
   const openAllStream = useCallback(() => {
-    dismissTransientForNav();
     const nextRoute: WorkspaceRoute = { kind: 'all' };
+    if (routeSecondary(nextRoute)) return;
+    dismissTransientForNav();
     patchUi({
       route: nextRoute,
       ...pushRouteHistory(nextRoute, true),
@@ -4318,11 +5382,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
       tagFilter: null,
       selectedDateFilter: null,
     });
-  }, [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory]);
+  }, [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory, routeSecondary]);
 
   const openStartPage = useCallback(() => {
-    dismissTransientForNav();
     const nextRoute: WorkspaceRoute = { kind: 'start' };
+    if (routeSecondary(nextRoute)) return;
+    dismissTransientForNav();
     patchUi({
       route: nextRoute,
       ...pushRouteHistory(nextRoute, true),
@@ -4331,11 +5396,12 @@ function formatQuickCaptureMarkdown(raw: string): string {
       desktopStreamAll: false,
       desktopLibrariesView: false,
     });
-  }, [dismissTransientForNav, patchUi, pushRouteHistory]);
+  }, [dismissTransientForNav, patchUi, pushRouteHistory, routeSecondary]);
 
   const openInbox = useCallback(() => {
-    dismissTransientForNav();
     const nextRoute: WorkspaceRoute = { kind: 'inbox' };
+    if (routeSecondary(nextRoute)) return;
+    dismissTransientForNav();
     patchUi({
       route: nextRoute,
       ...pushRouteHistory(nextRoute, true),
@@ -4352,7 +5418,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       selectedNodeId: null,
       tagFilter: null,
     });
-  }, [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory]);
+  }, [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory, routeSecondary]);
 
   const openLibraryHub = useCallback(
     (libraryId: string, options?: { folderId?: string | null; tab?: LibraryHubTab; pushHistory?: boolean }) => {
@@ -4362,10 +5428,11 @@ function formatQuickCaptureMarkdown(raw: string): string {
         return;
       }
       if (!selectLibrary(latest.db, libraryId)) return;
-      dismissTransientForNav();
       const tab: LibraryHubTab = options?.tab ?? latest.ui.libraryTabMemory[libraryId] ?? 'notes';
       const folderId = options?.folderId !== undefined ? options.folderId : null;
       const nextRoute: WorkspaceRoute = { kind: 'library', libraryId, folderId, tab };
+      if (routeSecondary(nextRoute)) return;
+      dismissTransientForNav();
       patchUi({
         route: nextRoute,
         ...pushRouteHistory(nextRoute, options?.pushHistory !== false),
@@ -4383,7 +5450,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         selectedNodeId: null,
       });
     },
-    [dismissTransientForNav, openInbox, patchPrefs, patchUi, pushRouteHistory],
+    [dismissTransientForNav, openInbox, patchPrefs, patchUi, pushRouteHistory, routeSecondary],
   );
 
   const openLibrariesOverview = useCallback(() => {
@@ -4398,8 +5465,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
 
   const openGraphView = useCallback(
     (libraryId?: string | null) => {
-      dismissTransientForNav();
       const nextRoute: WorkspaceRoute = { kind: 'graph', libraryId: libraryId ?? null };
+      if (routeSecondary(nextRoute)) return;
+      dismissTransientForNav();
       patchUi({
         route: nextRoute,
         ...pushRouteHistory(nextRoute, true),
@@ -4411,7 +5479,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         desktopGraphView: true,
       });
     },
-    [dismissTransientForNav, patchUi, pushRouteHistory],
+    [dismissTransientForNav, patchUi, pushRouteHistory, routeSecondary],
   );
 
   const openAiWorkbench = useCallback(
@@ -4493,6 +5561,51 @@ function formatQuickCaptureMarkdown(raw: string): string {
   const toggleDesktopSidebar = useCallback(() => {
     patchUi({ desktopSidebarOpen: !latestRef.current.ui.desktopSidebarOpen });
   }, [patchUi]);
+
+  const setSidebarWidth = useCallback(
+    (width: number) => {
+      const next = clampSidebarWidth(width);
+      const latest = latestRef.current.ui;
+      if (latest.sidebarWidth === next) return;
+      patchUi({ sidebarWidth: next });
+      savePersistedLayoutSizes({
+        sidebarWidth: next,
+        dockWidth: latest.dockWidth,
+        dockSplitWidth: latest.dockSplitWidth,
+      });
+    },
+    [patchUi],
+  );
+
+  const setDockWidth = useCallback(
+    (width: number) => {
+      const next = clampDockWidth(width);
+      const latest = latestRef.current.ui;
+      if (latest.dockWidth === next) return;
+      patchUi({ dockWidth: next });
+      savePersistedLayoutSizes({
+        sidebarWidth: latest.sidebarWidth,
+        dockWidth: next,
+        dockSplitWidth: latest.dockSplitWidth,
+      });
+    },
+    [patchUi],
+  );
+
+  const setDockSplitWidth = useCallback(
+    (width: number) => {
+      const next = clampDockSplitWidth(width);
+      const latest = latestRef.current.ui;
+      if (latest.dockSplitWidth === next) return;
+      patchUi({ dockSplitWidth: next });
+      savePersistedLayoutSizes({
+        sidebarWidth: latest.sidebarWidth,
+        dockWidth: latest.dockWidth,
+        dockSplitWidth: next,
+      });
+    },
+    [patchUi],
+  );
 
   const lastRightDockModeRef = useRef<Exclude<DesktopRightDock, 'closed'> | null>(null);
   const lastNonDocPeekCardIdRef = useRef<string | null>(null);
@@ -4704,8 +5817,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
         const nextPrefs = toggleModuleInPrefs(current.db.prefs, moduleId, true);
         patchPrefs({ modules: nextPrefs.modules });
       }
-      dismissTransientForNav();
       const nextRoute: WorkspaceRoute = { kind: 'module', moduleId };
+      if (routeSecondary(nextRoute)) return;
+      dismissTransientForNav();
       patchUi({
         route: nextRoute,
         ...pushRouteHistory(nextRoute, true),
@@ -4718,19 +5832,30 @@ function formatQuickCaptureMarkdown(raw: string): string {
         activeModuleId: moduleId,
       });
     },
-    [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory],
+    [dismissTransientForNav, patchPrefs, patchUi, pushRouteHistory, routeSecondary],
   );
 
   const setExtensionFlag = useCallback(
-    (flag: 'showAiInSidebar' | 'enableDailyReview' | 'enableGraphView', enabled: boolean) => {
+    (flag: SidebarExtensionFlag, enabled: boolean) => {
       patchPrefs({ [flag]: enabled });
       const curRoute = latestRef.current.ui.route;
-      if (flag === 'enableDailyReview' && !enabled && curRoute.kind === 'review') {
+      if (flag === 'enableTasksHub' && !enabled && curRoute.kind === 'tasks') {
+        openStartPage();
+      } else if (flag === 'enableCalendarView' && !enabled && curRoute.kind === 'calendar') {
+        openStartPage();
+      } else if (flag === 'enableFlashcardsReview' && !enabled && curRoute.kind === 'flashcards') {
+        openStartPage();
+      } else if (flag === 'enableDailyReview' && !enabled && curRoute.kind === 'review') {
         openStartPage();
       } else if (flag === 'enableGraphView' && !enabled && curRoute.kind === 'graph') {
         openStartPage();
       }
-      const labels: Record<typeof flag, string> = {
+      const labels: Record<SidebarExtensionFlag, string> = {
+        enableTasksHub: '全局待办',
+        enableCalendarView: '日历视图',
+        enableFlashcardsReview: '间隔复习',
+        showTagTreeInSidebar: '侧栏标签树',
+        showNotesInSidebarTree: '侧栏树内展开笔记',
         showAiInSidebar: '侧栏 Lumir AI 工作台入口',
         enableDailyReview: '每日复盘（热力图）',
         enableGraphView: '知识图谱',
@@ -4743,10 +5868,24 @@ function formatQuickCaptureMarkdown(raw: string): string {
   const navigate = useCallback(
     (
       nextRoute: WorkspaceRoute,
-      options?: { pushHistory?: boolean; openViewOptions?: OpenViewOptions },
+      options?: { pushHistory?: boolean; openViewOptions?: OpenViewOptions; targetPane?: SplitPaneId },
     ) => {
       const push = options?.pushHistory !== false;
       const latest = latestRef.current;
+      if (
+        options?.targetPane === 'secondary' ||
+        (!options?.targetPane &&
+          latest.ui.splitPane?.activePane === 'secondary' &&
+          nextRoute.kind !== 'ai')
+      ) {
+        if (latest.ui.splitPane) {
+          if (nextRoute.kind === 'library' && nextRoute.libraryId === UNCATEGORIZED_LIB_ID) {
+            routeSecondary({ kind: 'inbox' });
+            return;
+          }
+          if (routeSecondary(nextRoute)) return;
+        }
+      }
       switch (nextRoute.kind) {
         case 'start': {
           dismissTransientForNav();
@@ -4894,6 +6033,21 @@ function formatQuickCaptureMarkdown(raw: string): string {
           });
           return;
         }
+        case 'tasks':
+        case 'flashcards':
+        case 'calendar': {
+          dismissTransientForNav();
+          patchUi({
+            route: nextRoute,
+            ...pushRouteHistory(nextRoute, push),
+            activeTab: 'cards',
+            isViewCanvasOpen: false,
+            desktopStreamAll: false,
+            desktopLibrariesView: false,
+            desktopGraphView: false,
+          });
+          return;
+        }
         case 'module': {
           dismissTransientForNav();
           patchUi({
@@ -4909,8 +6063,244 @@ function formatQuickCaptureMarkdown(raw: string): string {
         }
       }
     },
-    [dismissTransientForNav, openEditor, openView, patchPrefs, patchUi, pushRouteHistory],
+    [dismissTransientForNav, openEditor, openView, patchPrefs, patchUi, pushRouteHistory, routeSecondary],
   );
+
+  const openSplitPane = useCallback(
+    (
+      direction: SplitDirection = 'horizontal',
+      targetRoute?: WorkspaceRoute,
+      options?: { placement?: 'primary' | 'secondary' },
+    ) => {
+      const latest = latestRef.current;
+      const primaryRoute = latest.ui.route;
+      const placement = options?.placement ?? 'secondary';
+      let nextSecondary = targetRoute;
+
+      if (!nextSecondary) {
+        const distinctFromHistory = [...latest.ui.navHistory]
+          .reverse()
+          .find((candidate) => !routesEqual(candidate, primaryRoute) && candidate.kind !== 'ai');
+        nextSecondary =
+          distinctFromHistory ??
+          (primaryRoute.kind === 'start' ? { kind: 'all' } : { kind: 'start' });
+      }
+
+      if (
+        nextSecondary.kind === 'doc' &&
+        primaryRoute.kind === 'doc' &&
+        nextSecondary.cardId === primaryRoute.cardId
+      ) {
+        issueToast(
+          tr(
+            resolveLanguage(latest.db.prefs),
+            '同一篇文档不能在左右分屏同时编辑，已保留在主窗格',
+            'The same note cannot be edited in both split panes simultaneously',
+          ),
+        );
+        return;
+      }
+
+      const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1440;
+      const dockWidth =
+        latest.ui.desktopRightDock === 'split'
+          ? latest.ui.dockSplitWidth
+          : latest.ui.dockWidth;
+      const collapseDock =
+        latest.ui.desktopRightDock !== 'closed' &&
+        shouldAutoCollapseDockOnSplit(
+          viewportWidth,
+          latest.ui.desktopSidebarOpen,
+          latest.ui.sidebarWidth,
+          dockWidth,
+        );
+      const dockPatch = collapseDock
+        ? { desktopRightDock: 'closed' as DesktopRightDock, aiSheetOpen: false }
+        : {};
+
+      if (placement === 'primary' && targetRoute) {
+        patchUi({
+          splitPane: {
+            direction,
+            ratio: latest.ui.splitPane?.ratio ?? SPLIT_RATIO_DEFAULT,
+            secondaryRoute: primaryRoute,
+            activePane: 'primary',
+          },
+          cardShelf: null,
+          ...dockPatch,
+        });
+        navigate(targetRoute, { pushHistory: true, targetPane: 'primary' });
+        return;
+      }
+
+      patchUi({
+        splitPane: {
+          direction,
+          ratio: latest.ui.splitPane?.ratio ?? SPLIT_RATIO_DEFAULT,
+          secondaryRoute: nextSecondary,
+          activePane: targetRoute ? 'secondary' : (latest.ui.splitPane?.activePane ?? 'secondary'),
+        },
+        cardShelf: null,
+        ...dockPatch,
+      });
+    },
+    [issueToast, navigate, patchUi, routesEqual],
+  );
+
+  const closeSplitPane = useCallback(
+    (keep: SplitPaneId = 'primary') => {
+      const latest = latestRef.current;
+      const sp = latest.ui.splitPane;
+      if (!sp) return;
+      if (keep === 'secondary') {
+        const promoted = sp.secondaryRoute;
+        patchUi({ splitPane: null });
+        navigate(promoted, { pushHistory: true });
+        return;
+      }
+      patchUi({ splitPane: null });
+    },
+    [navigate, patchUi],
+  );
+
+  const setSplitDirection = useCallback(
+    (direction: SplitDirection) => {
+      const sp = latestRef.current.ui.splitPane;
+      if (!sp || sp.direction === direction) return;
+      patchUi({ splitPane: { ...sp, direction } });
+    },
+    [patchUi],
+  );
+
+  const setSplitRatio = useCallback(
+    (ratio: number) => {
+      const sp = latestRef.current.ui.splitPane;
+      if (!sp) return;
+      const clamped = clampSplitRatio(ratio);
+      if (sp.ratio === clamped) return;
+      patchUi({ splitPane: { ...sp, ratio: clamped } });
+    },
+    [patchUi],
+  );
+
+  const setActiveSplitPane = useCallback(
+    (pane: SplitPaneId) => {
+      const sp = latestRef.current.ui.splitPane;
+      if (!sp || sp.activePane === pane) return;
+      patchUi({ splitPane: { ...sp, activePane: pane } });
+    },
+    [patchUi],
+  );
+
+  const openTasksHub = useCallback(
+    (libraryId?: string | null) => {
+      navigate({ kind: 'tasks', libraryId: libraryId ?? null });
+    },
+    [navigate],
+  );
+
+  const openFlashcardsReview = useCallback(
+    (deckCardId?: string | null) => {
+      navigate({ kind: 'flashcards', deckCardId: deckCardId ?? null });
+    },
+    [navigate],
+  );
+
+  const openCalendarView = useCallback(
+    (libraryId?: string | null) => {
+      navigate({ kind: 'calendar', libraryId: libraryId ?? null });
+    },
+    [navigate],
+  );
+
+  const swapSplitPanes = useCallback(() => {
+    const latest = latestRef.current;
+    const sp = latest.ui.splitPane;
+    if (!sp) return;
+    const oldPrimary = latest.ui.route;
+    const newPrimary = sp.secondaryRoute;
+    const nextActive: SplitPaneId = sp.activePane === 'primary' ? 'secondary' : 'primary';
+
+    const syncEditor =
+      newPrimary.kind === 'doc'
+        ? { editorCardId: newPrimary.cardId, editorMode: 'full' as EditorMode }
+        : oldPrimary.kind === 'doc'
+          ? { editorCardId: null }
+          : {};
+
+    patchUi({
+      route: newPrimary,
+      ...syncEditor,
+      splitPane: {
+        ...sp,
+        secondaryRoute: oldPrimary,
+        activePane: nextActive,
+      },
+    });
+    if (newPrimary.kind === 'view') {
+      const v = selectView(latest.db, newPrimary.viewId);
+      if (v) {
+        patchPrefs({ activeLibraryId: v.libraryId, activeViewId: v.id });
+      }
+    }
+  }, [patchPrefs, patchUi]);
+
+  const applyLayoutPreset = useCallback(
+    (preset: LayoutPreset) => {
+      const latest = latestRef.current;
+      if (preset === 'focus') {
+        patchUi({
+          desktopSidebarOpen: false,
+          desktopRightDock: 'closed',
+          aiSheetOpen: false,
+          splitPane: null,
+        });
+        return;
+      }
+      if (preset === 'standard') {
+        patchUi({
+          desktopSidebarOpen: true,
+          desktopRightDock: 'closed',
+          aiSheetOpen: false,
+          splitPane: null,
+        });
+        return;
+      }
+      if (preset === 'split') {
+        patchUi({
+          desktopRightDock: 'closed',
+          aiSheetOpen: false,
+        });
+        openSplitPane('horizontal');
+        return;
+      }
+      // three-col
+      const targetDock: DesktopRightDock =
+        latest.ui.desktopRightDock === 'closed' ? 'info' : latest.ui.desktopRightDock;
+      patchUi({
+        desktopSidebarOpen: true,
+        splitPane: null,
+        desktopRightDock: targetDock,
+        aiSheetOpen: targetDock === 'ai' || targetDock === 'split',
+      });
+    },
+    [openSplitPane, patchUi],
+  );
+
+  const resetLayoutSizes = useCallback(() => {
+    const sp = latestRef.current.ui.splitPane;
+    patchUi({
+      sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
+      dockWidth: DOCK_WIDTH_DEFAULT,
+      dockSplitWidth: DOCK_SPLIT_WIDTH_DEFAULT,
+      ...(sp ? { splitPane: { ...sp, ratio: SPLIT_RATIO_DEFAULT } } : {}),
+    });
+    savePersistedLayoutSizes({
+      sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
+      dockWidth: DOCK_WIDTH_DEFAULT,
+      dockSplitWidth: DOCK_SPLIT_WIDTH_DEFAULT,
+    });
+  }, [patchUi]);
 
   const navBack = useCallback(() => {
     const ui = latestRef.current.ui;
@@ -5007,7 +6397,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       if (options?.openEditor !== false) {
         openEditor(card.id, 'peek');
         const library = selectLibrary(nextDb, libraryId);
-        issueToast(`已根据模板生成「${card.payload.title}」，存入「${library?.title ?? '待归库'}」`, true);
+        issueToast(`已根据模板生成「${card.payload.title}」，存入「${library?.isSystem ? '收集箱' : (library?.title ?? '收集箱')}」`, true);
       } else {
         issueToast(`已插入自定义组件「${card.payload.title}」`, true);
       }
@@ -5233,7 +6623,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       const nextDb = insertCard(latest.db, card);
       commit(nextDb, true);
       const library = selectLibrary(nextDb, libraryId);
-      issueToast(`已结晶为卡片，存入「${library?.title ?? '未归类'}」`, true);
+      issueToast(`已结晶为卡片，存入「${library?.isSystem ? '收集箱' : (library?.title ?? '收集箱')}」`, true);
       return card.id;
     },
     [commit, issueToast],
@@ -5498,6 +6888,20 @@ function formatQuickCaptureMarkdown(raw: string): string {
   // v3.2：字体 / 标签
   // -------------------------------------------------------------------------
 
+  const setLanguage = useCallback(
+    (lang: AppLanguage) => {
+      const current = latestRef.current;
+      saveStoredLanguage(lang);
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+        document.documentElement.dataset.lang = lang;
+      }
+      if (resolveLanguage(current.db.prefs) === lang) return;
+      commit(setPrefs(current.db, { language: lang }), false);
+    },
+    [commit],
+  );
+
   const setFontMode = useCallback(
     (mode: FontMode) => {
       const current = latestRef.current;
@@ -5754,7 +7158,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       if (nextDb.prefs.selectedDateFilter) nextDb = setPrefs(nextDb, { selectedDateFilter: null });
       commit(nextDb, true);
       const library = selectLibrary(nextDb, libraryId);
-      issueToast(`已导入 ${parts.length} 张卡片到「${library?.title ?? '未归类'}」`, true);
+      issueToast(`已导入 ${parts.length} 张卡片到「${library?.isSystem ? '收集箱' : (library?.title ?? '收集箱')}」`, true);
       return parts.length;
     },
     [commit, errorToast, issueToast],
@@ -6070,6 +7474,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
           repoRef.current = nextRepo;
           setAssetStore(new TauriFsAssetStore());
           lastSavedRef.current = latestRef.current.db;
+          lastSyncedContentDbRef.current = latestRef.current.db;
           patchUi({
             storageKind: 'tauri-fs',
             vaultPath: trimmed,
@@ -6094,6 +7499,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
         if (loaded) {
           const nextDb = repairFutureCaptures(normalizeDb(loaded));
           lastSavedRef.current = nextDb;
+          lastSyncedContentDbRef.current = nextDb;
           dispatch({
             type: 'hydrate',
             db: nextDb,
@@ -6106,6 +7512,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
           await nextRepo.replaceAll(latestRef.current.db);
           await nextRepo.flush();
           lastSavedRef.current = latestRef.current.db;
+          lastSyncedContentDbRef.current = latestRef.current.db;
           patchUi({
             storageKind: 'tauri-fs',
             vaultPath: trimmed,
@@ -6133,6 +7540,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       repoRef.current = idbRepo;
       setAssetStore(new IndexedDbAssetStore());
       lastSavedRef.current = latestRef.current.db;
+      lastSyncedContentDbRef.current = null;
       patchUi({
         storageKind: 'indexeddb',
         vaultPath: null,
@@ -6147,100 +7555,203 @@ function formatQuickCaptureMarkdown(raw: string): string {
     }
   }, [errorToast, issueToast, patchUi]);
 
-  const syncWebDav = useCallback(async (resolution?: 'force_push' | 'force_pull'): Promise<boolean> => {
-    if (!isTauriRuntime()) {
-      errorToast('WebDAV 同步仅在桌面客户端中可用');
-      return false;
-    }
-    if (latestRef.current.ui.storageKind !== 'tauri-fs') {
-      errorToast('请先启用本地 Vault 文件夹存储，再开启 WebDAV 同步');
-      return false;
-    }
-    patchUi({
-      webdavSyncStatus: 'syncing',
-      webdavSyncMessage:
-        resolution === 'force_push'
-          ? '正在以本机版本强制推送至 WebDAV…'
-          : resolution === 'force_pull'
-            ? '正在从 WebDAV 拉取云端版本覆盖本机…'
-            : '正在与 WebDAV 同步…',
-    });
-    try {
-      // 同步前先确保内存中的未防抖变更与待同步镜像落盘
-      if (repoRef.current && lastSavedRef.current !== latestRef.current.db) {
-        await persist(latestRef.current.db);
+  const syncWebDav = useCallback(
+    async (
+      resolution?: 'force_push' | 'force_pull',
+      options?: { silent?: boolean },
+    ): Promise<boolean> => {
+      const silent = options?.silent === true;
+      const providerLabel = remoteSyncProviderLabel(webDavConfigRef.current);
+      if (!isTauriRuntime()) {
+        if (!silent) errorToast('云端远程同步仅在桌面客户端中可用');
+        return false;
       }
-      await repoRef.current?.flush?.();
-      const { syncWebDavNow, TauriFsRepository } = await import('@/data/tauriFs');
-      const result = await syncWebDavNow(resolution);
+      if (latestRef.current.ui.storageKind !== 'tauri-fs') {
+        if (!silent) errorToast('请先启用本地 Vault 文件夹存储，再开启云端同步');
+        return false;
+      }
+      if (latestRef.current.ui.webdavSyncStatus === 'syncing') {
+        return false;
+      }
+      lastWebDavAttemptAtRef.current = Date.now();
+      patchUi({
+        webdavSyncStatus: 'syncing',
+        webdavSyncMessage:
+          resolution === 'force_push'
+            ? `正在以本机版本强制推送至 ${providerLabel}…`
+            : resolution === 'force_pull'
+              ? `正在从 ${providerLabel} 拉取云端版本覆盖本机…`
+              : `正在与 ${providerLabel} 同步…`,
+      });
+      try {
+        // 同步前先确保内存中的未防抖变更与待同步镜像落盘
+        if (repoRef.current && lastSavedRef.current !== latestRef.current.db) {
+          await persist(latestRef.current.db);
+        }
+        await repoRef.current?.flush?.();
+        const {
+          readVaultBackup,
+          readVaultSyncBase,
+          syncWebDavNow,
+          TauriFsRepository,
+        } = await import('@/data/tauriFs');
+        const result = await syncWebDavNow(resolution);
 
-      if (result.status === 'conflict') {
+        if (result.status === 'needs_merge' && result.conflictBackupFile) {
+          try {
+            const [remoteRaw, baseRaw] = await Promise.all([
+              readVaultBackup(result.conflictBackupFile),
+              readVaultSyncBase(),
+            ]);
+            const remoteDb = repairFutureCaptures(normalizeDb(JSON.parse(remoteRaw)));
+            const baseDb = baseRaw ? normalizeDb(JSON.parse(baseRaw)) : null;
+            const localDb = latestRef.current.db;
+            const mergeResult = mergeCrystalDb(baseDb, localDb, remoteDb);
+            const violations = checkInvariants(mergeResult.merged);
+            if (violations.length > 0) {
+              throw new Error(`合并结果校验未通过：${violations[0]}`);
+            }
+
+            if (repoRef.current) {
+              await persist(mergeResult.merged);
+              await repoRef.current.flush?.();
+              lastSavedRef.current = mergeResult.merged;
+              lastSyncedContentDbRef.current = mergeResult.merged;
+              if (repoRef.current instanceof TauriFsRepository) {
+                void repoRef.current.syncMirrorsForDb(mergeResult.merged);
+              }
+              dispatch({
+                type: 'hydrate',
+                db: mergeResult.merged,
+                fallbackReason: null,
+                storageKind: repoRef.current.kind,
+                vaultPath: latestRef.current.ui.vaultPath,
+              });
+            }
+
+            const pushResult = await syncWebDavNow('force_push');
+            const summaryMsg = mergeResult.hasConflictCopies
+              ? `已自动合并多端修改（为 ${mergeResult.stats.conflictCopiesCreated} 张冲突卡片保留了副本）`
+              : '已自动合并多端修改并同步至云端';
+            patchUi({
+              webdavSyncStatus: 'synced',
+              webdavSyncMessage: summaryMsg,
+              webdavLastSyncedAt: pushResult.syncedAt,
+            });
+            issueToast(summaryMsg);
+            return true;
+          } catch (mergeErr) {
+            const fallbackMsg = `自动合并未完成（${mergeErr instanceof Error ? mergeErr.message : String(mergeErr)}），远端快照已保存至 .lumir/backups/，请手动选择保留本机或采用云端版本`;
+            patchUi({
+              webdavSyncStatus: 'conflict',
+              webdavSyncMessage: fallbackMsg,
+              webdavLastSyncedAt: result.syncedAt,
+            });
+            errorToast(fallbackMsg);
+            return false;
+          }
+        }
+
+        if (result.status === 'conflict') {
+          patchUi({
+            webdavSyncStatus: 'conflict',
+            webdavSyncMessage: result.message,
+            webdavLastSyncedAt: result.syncedAt,
+          });
+          errorToast(result.message);
+          return false;
+        }
+
+        if (result.pulledDb && repoRef.current) {
+          const reloaded = await repoRef.current.loadAll();
+          if (reloaded) {
+            const nextDb = repairFutureCaptures(normalizeDb(reloaded));
+            lastSavedRef.current = nextDb;
+            lastSyncedContentDbRef.current = nextDb;
+            if (repoRef.current instanceof TauriFsRepository) {
+              void repoRef.current.syncMirrorsForDb(nextDb);
+            }
+            dispatch({
+              type: 'hydrate',
+              db: nextDb,
+              fallbackReason: null,
+              storageKind: repoRef.current.kind,
+              vaultPath: latestRef.current.ui.vaultPath,
+            });
+          }
+        } else {
+          lastSyncedContentDbRef.current = latestRef.current.db;
+        }
+
         patchUi({
-          webdavSyncStatus: 'conflict',
+          webdavSyncStatus: 'synced',
           webdavSyncMessage: result.message,
           webdavLastSyncedAt: result.syncedAt,
         });
-        errorToast(result.message);
+        if (result.status === 'pulled' || (!silent && result.status !== 'up_to_date')) {
+          issueToast(result.message);
+        }
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        patchUi({ webdavSyncStatus: 'error', webdavSyncMessage: msg });
+        if (!silent) {
+          errorToast(`${providerLabel} 同步失败：${msg}`);
+        }
         return false;
       }
+    },
+    [errorToast, issueToast, patchUi, persist],
+  );
 
-      if (result.pulledDb && repoRef.current) {
-        const reloaded = await repoRef.current.loadAll();
-        if (reloaded) {
-          const nextDb = repairFutureCaptures(normalizeDb(reloaded));
-          lastSavedRef.current = nextDb;
-          if (repoRef.current instanceof TauriFsRepository) {
-            void repoRef.current.syncMirrorsForDb(nextDb);
-          }
-          dispatch({
-            type: 'hydrate',
-            db: nextDb,
-            fallbackReason: null,
-            storageKind: repoRef.current.kind,
-            vaultPath: latestRef.current.ui.vaultPath,
-          });
-        }
-      }
-
-      patchUi({
-        webdavSyncStatus: 'synced',
-        webdavSyncMessage: result.message,
-        webdavLastSyncedAt: result.syncedAt,
-      });
-      if (result.status !== 'up_to_date') {
-        issueToast(result.message);
-      }
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      patchUi({ webdavSyncStatus: 'error', webdavSyncMessage: msg });
-      errorToast(`WebDAV 同步失败：${msg}`);
-      return false;
-    }
-  }, [errorToast, issueToast, patchUi, persist]);
-
-  // Tauri Vault 模式下按配置定时自动同步 WebDAV（配置更新后自动重设定时器）
+  // Tauri Vault 模式下监听 WebDAV 配置变更并驱动智能自动同步（启动拉取 / 聚焦与联网检查 / 兜底轮询 / 关闭前刷出）
   useEffect(() => {
-    if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs' || !isTauriRuntime()) return;
+    if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs' || !isTauriRuntime()) {
+      webDavConfigRef.current = null;
+      return;
+    }
     let disposed = false;
-    let timerId: number | null = null;
+    let intervalId: number | null = null;
+    let startupTimerId: number | null = null;
+    let unlistenClose: (() => void) | null = null;
 
-    const scheduleTimer = async () => {
-      if (timerId !== null) {
-        window.clearInterval(timerId);
-        timerId = null;
+    const loadAndSchedule = async (isInitialMount: boolean) => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+      if (startupTimerId !== null) {
+        window.clearTimeout(startupTimerId);
+        startupTimerId = null;
       }
       try {
         const { getWebDavConfig } = await import('@/data/tauriFs');
         const cfg = await getWebDavConfig();
-        if (disposed || !cfg.enabled || !cfg.url.trim()) return;
+        if (disposed) return;
+        webDavConfigRef.current = cfg;
+        patchUi({ remoteSyncProvider: cfg.provider === 's3' ? 's3' : 'webdav' });
+        setWebDavConfigRev((v) => v + 1);
+        if (!cfg.enabled || !isRemoteSyncConfigured(cfg)) return;
+
+        if (isInitialMount && cfg.syncOnStartup) {
+          startupTimerId = window.setTimeout(() => {
+            if (
+              !disposed &&
+              latestRef.current.ui.webdavSyncStatus !== 'syncing' &&
+              latestRef.current.ui.webdavSyncStatus !== 'conflict'
+            ) {
+              void syncWebDav(undefined, { silent: true });
+            }
+          }, 1500);
+        }
+
         const intervalMs = Math.max(1, cfg.autoSyncMinutes || 5) * 60_000;
-        timerId = window.setInterval(() => {
+        intervalId = window.setInterval(() => {
           if (
             latestRef.current.ui.webdavSyncStatus !== 'syncing' &&
             latestRef.current.ui.webdavSyncStatus !== 'conflict'
           ) {
-            void syncWebDav();
+            void syncWebDav(undefined, { silent: true });
           }
         }, intervalMs);
       } catch {
@@ -6249,18 +7760,209 @@ function formatQuickCaptureMarkdown(raw: string): string {
     };
 
     const onConfigChanged = () => {
-      void scheduleTimer();
+      void loadAndSchedule(false);
     };
 
-    void scheduleTimer();
+    const maybeSyncOnFocusOrOnline = () => {
+      const cfg = webDavConfigRef.current;
+      if (!cfg?.enabled || !isRemoteSyncConfigured(cfg) || !cfg.syncOnFocus) return;
+      if (Date.now() - lastWebDavAttemptAtRef.current < 30_000) return;
+      if (
+        latestRef.current.ui.webdavSyncStatus === 'syncing' ||
+        latestRef.current.ui.webdavSyncStatus === 'conflict'
+      ) {
+        return;
+      }
+      void syncWebDav(undefined, { silent: true });
+    };
+
+    void loadAndSchedule(true);
     window.addEventListener('lumir:webdav-config-changed', onConfigChanged);
+    window.addEventListener('focus', maybeSyncOnFocusOrOnline);
+    window.addEventListener('online', maybeSyncOnFocusOrOnline);
+
+    void import('@tauri-apps/api/window')
+      .then(async ({ getCurrentWindow }) => {
+        if (disposed) return;
+        const appWindow = getCurrentWindow();
+        unlistenClose = await appWindow.onCloseRequested(async (event) => {
+          if (closingRef.current) return;
+          const cfg = webDavConfigRef.current;
+          const hasUnsaved = lastSavedRef.current !== latestRef.current.db;
+          const hasUnsynced = Boolean(
+            cfg?.enabled &&
+              isRemoteSyncConfigured(cfg) &&
+              cfg.syncOnEdit &&
+              latestRef.current.ui.webdavSyncStatus !== 'conflict' &&
+              hasSyncRelevantChanges(lastSyncedContentDbRef.current, latestRef.current.db),
+          );
+          if (!hasUnsaved && !hasUnsynced) return;
+          event.preventDefault();
+          closingRef.current = true;
+          try {
+            const work = (async () => {
+              if (saveTimerRef.current) {
+                window.clearTimeout(saveTimerRef.current);
+                saveTimerRef.current = null;
+              }
+              pendingSaveDelayRef.current = null;
+              if (lastSavedRef.current !== latestRef.current.db) {
+                await persist(latestRef.current.db);
+              }
+              await repoRef.current?.flush?.();
+              if (hasUnsynced) {
+                await syncWebDav(undefined, { silent: true });
+              }
+            })();
+            await Promise.race([
+              work,
+              new Promise<void>((resolve) => window.setTimeout(resolve, 3500)),
+            ]);
+          } finally {
+            await appWindow.close().catch(() => {});
+          }
+        });
+      })
+      .catch(() => {
+        // 忽略非桌面窗口环境
+      });
 
     return () => {
       disposed = true;
       window.removeEventListener('lumir:webdav-config-changed', onConfigChanged);
-      if (timerId !== null) window.clearInterval(timerId);
+      window.removeEventListener('focus', maybeSyncOnFocusOrOnline);
+      window.removeEventListener('online', maybeSyncOnFocusOrOnline);
+      if (intervalId !== null) window.clearInterval(intervalId);
+      if (startupTimerId !== null) window.clearTimeout(startupTimerId);
+      if (unlistenClose) unlistenClose();
     };
-  }, [state.ui.hydrated, state.ui.storageKind, syncWebDav]);
+  }, [state.ui.hydrated, state.ui.storageKind, syncWebDav, persist]);
+
+  // 编辑后防抖静默推送（仅在有同步实质性变化时触发，纯视口缩放/切换 Tab 不触发）
+  useEffect(() => {
+    if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs' || !isTauriRuntime()) return;
+    const cfg = webDavConfigRef.current;
+    if (!cfg?.enabled || !isRemoteSyncConfigured(cfg) || !cfg.syncOnEdit) return;
+    if (!hasSyncRelevantChanges(lastSyncedContentDbRef.current, state.db)) return;
+    const delayMs = Math.max(5, Math.min(300, cfg.editDebounceSeconds || 20)) * 1000;
+    const timer = window.setTimeout(() => {
+      const latest = latestRef.current;
+      if (
+        latest.ui.webdavSyncStatus !== 'syncing' &&
+        latest.ui.webdavSyncStatus !== 'conflict' &&
+        hasSyncRelevantChanges(lastSyncedContentDbRef.current, latest.db)
+      ) {
+        void syncWebDav(undefined, { silent: true });
+      }
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [state.db, state.ui.hydrated, state.ui.storageKind, webDavConfigRev, syncWebDav]);
+
+  // 本地透明 Vault 外部变更热重载（兼容 OneDrive / iCloud / 坚果云同步盘 / Syncthing）
+  useEffect(() => {
+    if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs' || !isTauriRuntime()) return;
+    let disposed = false;
+
+    const checkAndMergeExternalChange = async () => {
+      if (disposed || externalSyncingRef.current) return;
+      if (latestRef.current.ui.webdavSyncStatus === 'syncing') return;
+      if (!repoRef.current) return;
+      try {
+        const {
+          checkVaultExternalChange,
+          readVaultSyncBase,
+          saveVaultExternalBackup,
+          TauriFsRepository,
+          writeVaultSyncBase,
+        } = await import('@/data/tauriFs');
+        const change = await checkVaultExternalChange();
+        if (disposed || !change?.changed || !repoRef.current) return;
+
+        externalSyncingRef.current = true;
+        try {
+          const [diskRaw, baseRaw] = await Promise.all([
+            repoRef.current.loadAll(),
+            readVaultSyncBase(),
+          ]);
+          if (disposed || !diskRaw) return;
+          const diskDb = repairFutureCaptures(normalizeDb(diskRaw));
+          const baseDb = baseRaw ? normalizeDb(JSON.parse(baseRaw)) : null;
+          const localDb = latestRef.current.db;
+
+          if (lastSavedRef.current !== localDb) {
+            await saveVaultExternalBackup(JSON.stringify(diskDb)).catch(() => {});
+          }
+
+          const mergeResult = mergeCrystalDb(baseDb, localDb, diskDb);
+          if (checkInvariants(mergeResult.merged).length > 0) {
+            return;
+          }
+
+          const merged = mergeResult.merged;
+          if (mergeResult.changedRemote) {
+            await persist(merged);
+            await repoRef.current.flush?.();
+          }
+
+          lastSavedRef.current = merged;
+          lastSyncedContentDbRef.current = merged;
+          if (repoRef.current instanceof TauriFsRepository) {
+            void repoRef.current.syncMirrorsForDb(merged);
+          }
+
+          const syncSafeMerged: CrystalDb = {
+            ...merged,
+            prefs: { ...merged.prefs, ai: sanitizeAiPrefsForExport(merged.prefs.ai) },
+          };
+          await writeVaultSyncBase(JSON.stringify(syncSafeMerged)).catch(() => {});
+
+          dispatch({
+            type: 'hydrate',
+            db: merged,
+            fallbackReason: null,
+            storageKind: repoRef.current.kind,
+            vaultPath: latestRef.current.ui.vaultPath,
+          });
+
+          if (mergeResult.hasConflictCopies) {
+            issueToast(
+              `检测到同步盘更新并已自动合并（为 ${mergeResult.stats.conflictCopiesCreated} 张冲突卡片保留了副本）`,
+            );
+          } else {
+            issueToast('检测到同步盘更新，已自动合并并刷新知识库');
+          }
+        } finally {
+          externalSyncingRef.current = false;
+        }
+      } catch {
+        // 外部文件短暂不可读或 JSON 未落完时静默跳过，下次检查自动重试
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkAndMergeExternalChange();
+      }
+    };
+
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkAndMergeExternalChange();
+      }
+    }, 15_000);
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(pollId);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [state.ui.hydrated, state.ui.storageKind, issueToast, persist]);
 
   const setViewDisplayMode = useCallback(
     (mode: ViewDisplayMode) => {
@@ -6374,6 +8076,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       openNewViewSheet,
       closeNewViewSheet,
       createView: createViewAction,
+      createQuickView,
       moveViewToFolder,
       renameView,
       deleteView,
@@ -6483,9 +8186,22 @@ function formatQuickCaptureMarkdown(raw: string): string {
       openLibrariesOverview,
       toggleDesktopSidebar,
       setDesktopRightDock,
+      syncDockCard,
+      setSidebarWidth,
+      setDockWidth,
+      setDockSplitWidth,
+      openSplitPane,
+      closeSplitPane,
+      setSplitDirection,
+      setSplitRatio,
+      setActiveSplitPane,
+      swapSplitPanes,
+      applyLayoutPreset,
+      resetLayoutSizes,
       exportArchive,
       exportData,
-      // v3.2 字体 / 界面模式 / 标签 / 分享 / 导入导出 / 待办列 / 导图卡片
+      // v3.2 字体 / 界面模式 / 语言 / 标签 / 分享 / 导入导出 / 待办列 / 导图卡片
+      setLanguage,
       setFontMode,
       setThemeMode,
       setEditorFontSize,
@@ -6537,6 +8253,43 @@ function formatQuickCaptureMarkdown(raw: string): string {
       openInfoDock,
       setAiActiveThreadId,
       setCardTitleStyle,
+      updateCardMeta,
+      updateLibraryPropertySchema,
+      updateKanbanColumnMeta,
+      reorderViewColumns,
+      addKanbanCard,
+      updateKanbanViewConfig,
+      linkUnlinkedMention,
+      openDailyNote,
+      createCardFromTemplate,
+      batchUpdateCardProperties,
+      openTasksHub,
+      openFlashcardsReview,
+      openCalendarView,
+      toggleCardTask,
+      quickAddTaskToToday,
+      createFlashcardDeckFromDrafts,
+      commitImportedDb,
+      updateBoardEdgeStyle,
+      setBoardCardColor,
+      alignBoardItems,
+      addBoardTextNode,
+      updateBoardTextNode,
+      removeBoardTextNode,
+      addFloatingViewNode,
+      insertParentViewNode,
+      outdentViewNode,
+      updateViewNodeExtras,
+      addMindmapRelation,
+      updateMindmapRelation,
+      removeMindmapRelation,
+      addMindmapSummary,
+      updateMindmapSummary,
+      removeMindmapSummary,
+      addMindmapBoundary,
+      updateMindmapBoundary,
+      removeMindmapBoundary,
+      importMindmapOutline,
       setLibraryIcon,
       setExtensionFlag,
     }),
@@ -6645,11 +8398,24 @@ function formatQuickCaptureMarkdown(raw: string): string {
       goBackEditor,
       setEditorMode,
       createInteractiveCard,
+      createQuickView,
       updateInteractivePayload,
       openAllStream,
       openLibrariesOverview,
       toggleDesktopSidebar,
       setDesktopRightDock,
+      syncDockCard,
+      setSidebarWidth,
+      setDockWidth,
+      setDockSplitWidth,
+      openSplitPane,
+      closeSplitPane,
+      setSplitDirection,
+      setSplitRatio,
+      setActiveSplitPane,
+      swapSplitPanes,
+      applyLayoutPreset,
+      resetLayoutSizes,
       openLibrary,
       openLibraryPopover,
       closeLibraryPopover,
@@ -6699,6 +8465,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setCaptureSheetOpen,
       setCaptureTarget,
       setCaptureText,
+      setLanguage,
       setFontMode,
       setThemeMode,
       setEditorFontSize,
@@ -6767,6 +8534,43 @@ function formatQuickCaptureMarkdown(raw: string): string {
       openInfoDock,
       setAiActiveThreadId,
       setCardTitleStyle,
+      updateCardMeta,
+      updateLibraryPropertySchema,
+      updateKanbanColumnMeta,
+      reorderViewColumns,
+      addKanbanCard,
+      updateKanbanViewConfig,
+      linkUnlinkedMention,
+      openDailyNote,
+      createCardFromTemplate,
+      batchUpdateCardProperties,
+      openTasksHub,
+      openFlashcardsReview,
+      openCalendarView,
+      toggleCardTask,
+      quickAddTaskToToday,
+      createFlashcardDeckFromDrafts,
+      commitImportedDb,
+      updateBoardEdgeStyle,
+      setBoardCardColor,
+      alignBoardItems,
+      addBoardTextNode,
+      updateBoardTextNode,
+      removeBoardTextNode,
+      addFloatingViewNode,
+      insertParentViewNode,
+      outdentViewNode,
+      updateViewNodeExtras,
+      addMindmapRelation,
+      updateMindmapRelation,
+      removeMindmapRelation,
+      addMindmapSummary,
+      updateMindmapSummary,
+      removeMindmapSummary,
+      addMindmapBoundary,
+      updateMindmapBoundary,
+      removeMindmapBoundary,
+      importMindmapOutline,
       setLibraryIcon,
       setExtensionFlag,
     ],

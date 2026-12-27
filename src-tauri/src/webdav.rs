@@ -1,15 +1,95 @@
-use crate::vault::{atomic_write, now_millis, require_vault_root, sha256_hex, AssetMeta};
+use crate::vault::{
+    atomic_write, now_millis, record_app_db_snapshot, require_vault_root, sha256_hex,
+    write_sync_base_for_root, AssetMeta,
+};
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 const WEBDAV_CONFIG_FILE: &str = "lumir-webdav.json";
+const GZIP_DB_THRESHOLD_BYTES: usize = 4096;
+pub(crate) const MAX_RETRY_ATTEMPTS: u32 = 3;
+const SIDECAR_CONCURRENCY: usize = 4;
 static SYNC_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+pub fn is_sync_in_progress() -> bool {
+    SYNC_IN_PROGRESS.load(Ordering::SeqCst)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_edit_debounce_seconds() -> u32 {
+    20
+}
+
+fn default_provider() -> String {
+    "webdav".to_string()
+}
+
+fn default_s3_region() -> String {
+    "auto".to_string()
+}
+
+fn default_s3_prefix() -> String {
+    "LumirVault".to_string()
+}
+
+fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(bytes)
+        .map_err(|e| format!("压缩同步快照失败: {}", e))?;
+    encoder
+        .finish()
+        .map_err(|e| format!("完成同步快照压缩失败: {}", e))
+}
+
+fn gzip_decompress(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = GzDecoder::new(bytes);
+    let mut out = Vec::new();
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|e| format!("解压远端同步快照失败: {}", e))?;
+    Ok(out)
+}
+
+pub(crate) fn is_retryable_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::REQUEST_TIMEOUT
+            | StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+pub(crate) fn retry_backoff_duration(attempt: u32, retry_after_header: Option<&str>) -> Duration {
+    if let Some(raw) = retry_after_header {
+        if let Ok(secs) = raw.trim().parse::<u64>() {
+            return Duration::from_secs(secs.clamp(1, 5));
+        }
+    }
+    match attempt {
+        0 => Duration::from_millis(400),
+        _ => Duration::from_millis(1200),
+    }
+}
 
 struct SyncLockGuard;
 impl SyncLockGuard {
@@ -38,6 +118,33 @@ pub struct WebDavConfig {
     pub password: String,
     pub remote_dir: String,
     pub auto_sync_minutes: u32,
+    #[serde(default = "default_true")]
+    pub sync_on_startup: bool,
+    #[serde(default = "default_true")]
+    pub sync_on_edit: bool,
+    #[serde(default = "default_edit_debounce_seconds")]
+    pub edit_debounce_seconds: u32,
+    #[serde(default = "default_true")]
+    pub sync_on_focus: bool,
+    #[serde(default = "default_true")]
+    pub auto_merge: bool,
+    /// "webdav" | "s3"
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub s3_endpoint: String,
+    #[serde(default = "default_s3_region")]
+    pub s3_region: String,
+    #[serde(default)]
+    pub s3_bucket: String,
+    #[serde(default)]
+    pub s3_access_key_id: String,
+    #[serde(default)]
+    pub s3_secret_access_key: String,
+    #[serde(default = "default_s3_prefix")]
+    pub s3_prefix: String,
+    #[serde(default = "default_true")]
+    pub s3_force_path_style: bool,
 }
 
 impl Default for WebDavConfig {
@@ -49,6 +156,154 @@ impl Default for WebDavConfig {
             password: String::new(),
             remote_dir: "LumirVault".to_string(),
             auto_sync_minutes: 5,
+            sync_on_startup: true,
+            sync_on_edit: true,
+            edit_debounce_seconds: 20,
+            sync_on_focus: true,
+            auto_merge: true,
+            provider: "webdav".to_string(),
+            s3_endpoint: String::new(),
+            s3_region: "auto".to_string(),
+            s3_bucket: String::new(),
+            s3_access_key_id: String::new(),
+            s3_secret_access_key: String::new(),
+            s3_prefix: "LumirVault".to_string(),
+            s3_force_path_style: true,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum RemoteBackend {
+    WebDav {
+        cfg: WebDavConfig,
+        remote_segs: Vec<String>,
+        remote_dir: String,
+    },
+    S3 {
+        cfg: crate::s3::S3ClientConfig,
+    },
+}
+
+impl RemoteBackend {
+    fn from_config(cfg: &WebDavConfig) -> Result<Self, String> {
+        if cfg.provider.eq_ignore_ascii_case("s3") {
+            let s3_cfg = crate::s3::S3ClientConfig {
+                endpoint: cfg.s3_endpoint.trim().to_string(),
+                region: cfg.s3_region.trim().to_string(),
+                bucket: cfg.s3_bucket.trim().to_string(),
+                access_key_id: cfg.s3_access_key_id.trim().to_string(),
+                secret_access_key: cfg.s3_secret_access_key.trim().to_string(),
+                prefix: cfg.s3_prefix.trim().to_string(),
+                force_path_style: cfg.s3_force_path_style,
+            };
+            crate::s3::validate_s3_config(&s3_cfg)?;
+            Ok(Self::S3 { cfg: s3_cfg })
+        } else {
+            validate_remote_url(&cfg.url)?;
+            let remote_segs = parse_remote_dir_segments(&cfg.remote_dir)?;
+            let remote_dir = remote_segs.join("/");
+            Ok(Self::WebDav {
+                cfg: cfg.clone(),
+                remote_segs,
+                remote_dir,
+            })
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::WebDav { .. } => "WebDAV",
+            Self::S3 { .. } => "S3 对象存储",
+        }
+    }
+
+    async fn prepare(&self, client: &Client) -> Result<(), String> {
+        match self {
+            Self::WebDav {
+                cfg, remote_segs, ..
+            } => {
+                let mut assets_segs: Vec<&str> = remote_segs.iter().map(|s| s.as_str()).collect();
+                assets_segs.extend([".lumir", "assets"]);
+                ensure_remote_collection(client, cfg, &assets_segs).await?;
+                let mut annots_segs: Vec<&str> = remote_segs.iter().map(|s| s.as_str()).collect();
+                annots_segs.extend([".lumir", "annotations"]);
+                ensure_remote_collection(client, cfg, &annots_segs).await?;
+                Ok(())
+            }
+            Self::S3 { .. } => Ok(()),
+        }
+    }
+
+    async fn test_connection(&self, client: &Client) -> Result<String, String> {
+        match self {
+            Self::WebDav {
+                cfg, remote_segs, ..
+            } => {
+                let propfind = Method::from_bytes(b"PROPFIND").map_err(|e| e.to_string())?;
+                let base_url = join_webdav_url(&cfg.url, &[]);
+                let resp = client
+                    .request(propfind, &base_url)
+                    .basic_auth(&cfg.username, Some(&cfg.password))
+                    .header("Depth", "0")
+                    .send()
+                    .await
+                    .map_err(|e| format!("无法连接 WebDAV 服务器：{}", e))?;
+
+                let status = resp.status();
+                if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+                    return Err("认证失败：请检查用户名或应用专用密码（如坚果云需使用应用密码）".to_string());
+                }
+                if !(status.is_success() || status.as_u16() == 207) {
+                    return Err(format!("服务器返回异常状态：HTTP {}", status));
+                }
+
+                self.prepare(client).await?;
+                Ok(format!("连接成功，已就绪远端目录 /{}", remote_segs.join("/")))
+            }
+            Self::S3 { cfg } => crate::s3::s3_test_connection(client, cfg).await,
+        }
+    }
+
+    async fn get_bytes(
+        &self,
+        client: &Client,
+        rel_segments: &[&str],
+    ) -> Result<Option<Vec<u8>>, String> {
+        match self {
+            Self::WebDav {
+                cfg, remote_dir, ..
+            } => {
+                let mut full_segs = Vec::with_capacity(rel_segments.len() + 1);
+                full_segs.push(remote_dir.as_str());
+                full_segs.extend_from_slice(rel_segments);
+                let url = join_webdav_url(&cfg.url, &full_segs);
+                webdav_get_bytes(client, cfg, &url).await
+            }
+            Self::S3 { cfg } => crate::s3::s3_get_bytes(client, cfg, rel_segments).await,
+        }
+    }
+
+    async fn put_bytes(
+        &self,
+        client: &Client,
+        rel_segments: &[&str],
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), String> {
+        match self {
+            Self::WebDav {
+                cfg, remote_dir, ..
+            } => {
+                let mut full_segs = Vec::with_capacity(rel_segments.len() + 1);
+                full_segs.push(remote_dir.as_str());
+                full_segs.extend_from_slice(rel_segments);
+                let url = join_webdav_url(&cfg.url, &full_segs);
+                webdav_put_bytes(client, cfg, &url, bytes, content_type).await
+            }
+            Self::S3 { cfg } => {
+                crate::s3::s3_put_bytes(client, cfg, rel_segments, bytes, content_type).await
+            }
         }
     }
 }
@@ -58,6 +313,8 @@ impl Default for WebDavConfig {
 struct SyncManifest {
     updated_at: u64,
     db_sha256: Option<String>,
+    #[serde(default)]
+    db_compressed: bool,
     assets: BTreeMap<String, String>,
     annotations: BTreeMap<String, String>,
 }
@@ -72,13 +329,14 @@ struct LocalSyncState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavSyncResult {
-    /// "pushed" | "pulled" | "up_to_date" | "conflict"
+    /// "pushed" | "pulled" | "up_to_date" | "conflict" | "needs_merge"
     pub status: String,
     pub message: String,
     pub pulled_db: bool,
     pub uploaded_files: usize,
     pub downloaded_files: usize,
     pub conflict_backup_path: Option<String>,
+    pub conflict_backup_file: Option<String>,
     pub synced_at: u64,
 }
 
@@ -111,27 +369,27 @@ fn build_client() -> Result<Client, String> {
         .map_err(|e| format!("初始化 HTTP 客户端失败: {}", e))
 }
 
-fn validate_webdav_url(raw: &str) -> Result<(), String> {
+pub(crate) fn validate_remote_url(raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("请先填写 WebDAV 服务器地址".to_string());
+        return Err("请先填写服务器地址".to_string());
     }
     if trimmed.chars().any(|c| c.is_control()) {
-        return Err("WebDAV 地址包含非法控制字符".to_string());
+        return Err("服务器地址包含非法控制字符".to_string());
     }
     if let Some((_, rest)) = trimmed.split_once("://") {
         if rest.starts_with('/') || rest.starts_with('\\') {
-            return Err("WebDAV 地址缺少有效主机名".to_string());
+            return Err("服务器地址缺少有效主机名".to_string());
         }
     }
     let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|_| "WebDAV 地址格式无效，请检查是否以 https:// 或 http:// 开头".to_string())?;
+        .map_err(|_| "服务器地址格式无效，请检查是否以 https:// 或 http:// 开头".to_string())?;
     match parsed.scheme() {
         "http" | "https" => {}
-        _ => return Err("WebDAV 地址必须以 https:// 或 http:// 开头".to_string()),
+        _ => return Err("服务器地址必须以 https:// 或 http:// 开头".to_string()),
     }
     let Some(raw_host) = parsed.host_str() else {
-        return Err("WebDAV 地址缺少有效主机名".to_string());
+        return Err("服务器地址缺少有效主机名".to_string());
     };
     let host = raw_host
         .trim_start_matches('[')
@@ -139,7 +397,7 @@ fn validate_webdav_url(raw: &str) -> Result<(), String> {
         .trim_end_matches('.')
         .to_ascii_lowercase();
     if host.is_empty() {
-        return Err("WebDAV 地址缺少有效主机名".to_string());
+        return Err("服务器地址缺少有效主机名".to_string());
     }
     // 阻断云厂商元数据服务与 link-local 地址（SSRF 防护，包含 IPv4/IPv6 与映射地址）
     if host == "metadata.google.internal"
@@ -172,7 +430,12 @@ fn validate_webdav_url(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_remote_dir_segments(raw: &str) -> Result<Vec<String>, String> {
+#[cfg(test)]
+fn validate_webdav_url(raw: &str) -> Result<(), String> {
+    validate_remote_url(raw)
+}
+
+pub(crate) fn parse_remote_dir_segments(raw: &str) -> Result<Vec<String>, String> {
     let effective = if raw.trim().is_empty() { "LumirVault" } else { raw.trim() };
     let mut segs = Vec::new();
     for seg in effective.split('/').filter(|s| !s.is_empty()) {
@@ -225,21 +488,45 @@ async fn ensure_remote_collection(
         }
         current.push(cleaned);
         let url = join_webdav_url(&cfg.url, &current);
-        let resp = client
-            .request(mkcol.clone(), &url)
-            .basic_auth(&cfg.username, Some(&cfg.password))
-            .send()
-            .await
-            .map_err(|e| format!("创建远端目录失败 ({}): {}", url, e))?;
-        let status = resp.status();
-        // 201 Created, 405 Method Not Allowed (already exists), 301/302/409 (exists on some servers)
-        if !(status.is_success()
-            || status == StatusCode::METHOD_NOT_ALLOWED
-            || status == StatusCode::MOVED_PERMANENTLY
-            || status == StatusCode::FOUND
-            || status == StatusCode::CONFLICT)
-        {
-            return Err(format!("远端目录创建失败 ({}): HTTP {}", url, status));
+        let mut last_err = String::new();
+        let mut ok = false;
+        for attempt in 0..MAX_RETRY_ATTEMPTS {
+            match client
+                .request(mkcol.clone(), &url)
+                .basic_auth(&cfg.username, Some(&cfg.password))
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    // 201 Created, 405 Method Not Allowed (already exists), 301/302/409 (exists on some servers)
+                    if status.is_success()
+                        || status == StatusCode::METHOD_NOT_ALLOWED
+                        || status == StatusCode::MOVED_PERMANENTLY
+                        || status == StatusCode::FOUND
+                        || status == StatusCode::CONFLICT
+                    {
+                        ok = true;
+                        break;
+                    }
+                    last_err = format!("远端目录创建失败 ({}): HTTP {}", url, status);
+                    if !is_retryable_status(status) || attempt + 1 >= MAX_RETRY_ATTEMPTS {
+                        return Err(last_err);
+                    }
+                    let ra = resp.headers().get("retry-after").and_then(|v| v.to_str().ok());
+                    tokio::time::sleep(retry_backoff_duration(attempt, ra)).await;
+                }
+                Err(e) => {
+                    last_err = format!("创建远端目录失败 ({}): {}", url, e);
+                    if attempt + 1 >= MAX_RETRY_ATTEMPTS {
+                        return Err(last_err);
+                    }
+                    tokio::time::sleep(retry_backoff_duration(attempt, None)).await;
+                }
+            }
+        }
+        if !ok {
+            return Err(last_err);
         }
     }
     Ok(())
@@ -250,20 +537,40 @@ async fn webdav_get_bytes(
     cfg: &WebDavConfig,
     url: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    let resp = client
-        .get(url)
-        .basic_auth(&cfg.username, Some(&cfg.password))
-        .send()
-        .await
-        .map_err(|e| format!("拉取远端文件失败 ({}): {}", url, e))?;
-    if resp.status() == StatusCode::NOT_FOUND {
-        return Ok(None);
+    let mut last_err = String::new();
+    for attempt in 0..MAX_RETRY_ATTEMPTS {
+        match client
+            .get(url)
+            .basic_auth(&cfg.username, Some(&cfg.password))
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status();
+                if status == StatusCode::NOT_FOUND {
+                    return Ok(None);
+                }
+                if status.is_success() {
+                    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                    return Ok(Some(bytes.to_vec()));
+                }
+                last_err = format!("拉取远端文件失败 ({}): HTTP {}", url, status);
+                if !is_retryable_status(status) || attempt + 1 >= MAX_RETRY_ATTEMPTS {
+                    return Err(last_err);
+                }
+                let ra = resp.headers().get("retry-after").and_then(|v| v.to_str().ok());
+                tokio::time::sleep(retry_backoff_duration(attempt, ra)).await;
+            }
+            Err(e) => {
+                last_err = format!("拉取远端文件失败 ({}): {}", url, e);
+                if attempt + 1 >= MAX_RETRY_ATTEMPTS {
+                    return Err(last_err);
+                }
+                tokio::time::sleep(retry_backoff_duration(attempt, None)).await;
+            }
+        }
     }
-    if !resp.status().is_success() {
-        return Err(format!("拉取远端文件失败 ({}): HTTP {}", url, resp.status()));
-    }
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    Ok(Some(bytes.to_vec()))
+    Err(last_err)
 }
 
 async fn webdav_put_bytes(
@@ -273,18 +580,71 @@ async fn webdav_put_bytes(
     bytes: Vec<u8>,
     content_type: &str,
 ) -> Result<(), String> {
-    let resp = client
-        .put(url)
-        .basic_auth(&cfg.username, Some(&cfg.password))
-        .header("Content-Type", content_type)
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|e| format!("上传文件失败 ({}): {}", url, e))?;
-    if !resp.status().is_success() {
-        return Err(format!("上传文件失败 ({}): HTTP {}", url, resp.status()));
+    let mut last_err = String::new();
+    for attempt in 0..MAX_RETRY_ATTEMPTS {
+        match client
+            .put(url)
+            .basic_auth(&cfg.username, Some(&cfg.password))
+            .header("Content-Type", content_type)
+            .body(bytes.clone())
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    return Ok(());
+                }
+                last_err = format!("上传文件失败 ({}): HTTP {}", url, status);
+                if !is_retryable_status(status) || attempt + 1 >= MAX_RETRY_ATTEMPTS {
+                    return Err(last_err);
+                }
+                let ra = resp.headers().get("retry-after").and_then(|v| v.to_str().ok());
+                tokio::time::sleep(retry_backoff_duration(attempt, ra)).await;
+            }
+            Err(e) => {
+                last_err = format!("上传文件失败 ({}): {}", url, e);
+                if attempt + 1 >= MAX_RETRY_ATTEMPTS {
+                    return Err(last_err);
+                }
+                tokio::time::sleep(retry_backoff_duration(attempt, None)).await;
+            }
+        }
     }
-    Ok(())
+    Err(last_err)
+}
+
+async fn fetch_remote_db(
+    client: &Client,
+    backend: &RemoteBackend,
+    manifest: Option<&SyncManifest>,
+) -> Result<Option<Vec<u8>>, String> {
+    let prefer_gz = manifest.map(|m| m.db_compressed).unwrap_or(false);
+    if prefer_gz {
+        if let Some(gz_bytes) = backend.get_bytes(client, &[".lumir", "db.json.gz"]).await? {
+            return Ok(Some(gzip_decompress(&gz_bytes)?));
+        }
+    }
+    backend.get_bytes(client, &[".lumir", "db.json"]).await
+}
+
+async fn push_remote_db(
+    client: &Client,
+    backend: &RemoteBackend,
+    bytes: Vec<u8>,
+) -> Result<bool, String> {
+    if bytes.len() >= GZIP_DB_THRESHOLD_BYTES {
+        let compressed = gzip_compress(&bytes)?;
+        backend
+            .put_bytes(client, &[".lumir", "db.json.gz"], compressed, "application/gzip")
+            .await?;
+        Ok(true)
+    } else {
+        backend
+            .put_bytes(client, &[".lumir", "db.json"], bytes, "application/json")
+            .await?;
+        Ok(false)
+    }
 }
 
 /// Validate that a filename from a remote sync manifest is a safe single-segment
@@ -418,35 +778,9 @@ pub fn webdav_set_config(app: AppHandle, config: WebDavConfig) -> Result<WebDavC
 
 #[tauri::command]
 pub async fn webdav_test_connection(config: WebDavConfig) -> Result<String, String> {
-    validate_webdav_url(&config.url)?;
-    let remote_segs = parse_remote_dir_segments(&config.remote_dir)?;
+    let backend = RemoteBackend::from_config(&config)?;
     let client = build_client()?;
-    let propfind = Method::from_bytes(b"PROPFIND").map_err(|e| e.to_string())?;
-    let base_url = join_webdav_url(&config.url, &[]);
-    let resp = client
-        .request(propfind, &base_url)
-        .basic_auth(&config.username, Some(&config.password))
-        .header("Depth", "0")
-        .send()
-        .await
-        .map_err(|e| format!("无法连接 WebDAV 服务器：{}", e))?;
-
-    let status = resp.status();
-    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        return Err("认证失败：请检查用户名或应用专用密码（如坚果云需使用应用密码）".to_string());
-    }
-    if !(status.is_success() || status.as_u16() == 207) {
-        return Err(format!("服务器返回异常状态：HTTP {}", status));
-    }
-
-    let mut assets_segs: Vec<&str> = remote_segs.iter().map(|s| s.as_str()).collect();
-    assets_segs.extend([".lumir", "assets"]);
-    ensure_remote_collection(&client, &config, &assets_segs).await?;
-    let mut annots_segs: Vec<&str> = remote_segs.iter().map(|s| s.as_str()).collect();
-    annots_segs.extend([".lumir", "annotations"]);
-    ensure_remote_collection(&client, &config, &annots_segs).await?;
-
-    Ok(format!("连接成功，已就绪远端目录 /{}", remote_segs.join("/")))
+    backend.test_connection(&client).await
 }
 
 #[tauri::command]
@@ -456,29 +790,23 @@ pub async fn webdav_sync_now(
 ) -> Result<WebDavSyncResult, String> {
     let _sync_guard = SyncLockGuard::try_acquire()?;
     let cfg = load_webdav_config(&app);
-    if !cfg.enabled || cfg.url.trim().is_empty() {
-        return Err("WebDAV 同步尚未启用或服务器地址为空".to_string());
+    if !cfg.enabled {
+        return Err("远程同步尚未启用".to_string());
     }
-    validate_webdav_url(&cfg.url)?;
-    let remote_segs = parse_remote_dir_segments(&cfg.remote_dir)?;
-    let remote_dir = remote_segs.join("/");
+    let backend = RemoteBackend::from_config(&cfg)?;
+    let provider_label = backend.label();
 
     let root = require_vault_root(&app)?;
     let meta_dir = root.join(".lumir");
     let db_path = meta_dir.join("db.json");
 
     let client = build_client()?;
-    let mut assets_segs: Vec<&str> = remote_segs.iter().map(|s| s.as_str()).collect();
-    assets_segs.extend([".lumir", "assets"]);
-    ensure_remote_collection(&client, &cfg, &assets_segs).await?;
-    let mut annots_segs: Vec<&str> = remote_segs.iter().map(|s| s.as_str()).collect();
-    annots_segs.extend([".lumir", "annotations"]);
-    ensure_remote_collection(&client, &cfg, &annots_segs).await?;
+    backend.prepare(&client).await?;
 
-    let manifest_url = join_webdav_url(&cfg.url, &[&remote_dir, ".lumir", "sync-manifest.json"]);
-    let remote_db_url = join_webdav_url(&cfg.url, &[&remote_dir, ".lumir", "db.json"]);
-
-    let remote_manifest: Option<SyncManifest> = match webdav_get_bytes(&client, &cfg, &manifest_url).await? {
+    let remote_manifest: Option<SyncManifest> = match backend
+        .get_bytes(&client, &[".lumir", "sync-manifest.json"])
+        .await?
+    {
         Some(bytes) => serde_json::from_slice(&bytes).ok(),
         None => None,
     };
@@ -499,6 +827,7 @@ pub async fn webdav_sync_now(
 
     let local_db_sha = local_db_bytes.as_deref().map(sha256_hex);
     let remote_db_sha = remote_manifest.as_ref().and_then(|m| m.db_sha256.clone());
+    let mut remote_compressed_flag = remote_manifest.as_ref().map(|m| m.db_compressed).unwrap_or(false);
 
     let local_changed = local_db_sha != local_state.last_synced_db_sha256;
     let remote_changed = remote_db_sha.is_some() && remote_db_sha != local_state.last_synced_db_sha256;
@@ -516,6 +845,7 @@ pub async fn webdav_sync_now(
     let mut status = "up_to_date".to_string();
     let mut message = "本地与云端已保持一致".to_string();
     let mut conflict_backup_path: Option<String> = None;
+    let conflict_backup_file: Option<String> = None;
 
     // 1. 决定主库 db.json 的同步方向（拉取时先校验 SHA-256 与合法 JSON，并留存 pre-pull 本地备份；推送先暂存等附件传完再落云端）
     let should_pull = force_mode == Some("force_pull")
@@ -529,7 +859,7 @@ pub async fn webdav_sync_now(
     if local_db_sha == remote_db_sha && force_mode.is_none() {
         // Equal
     } else if should_pull {
-        if let Some(bytes) = webdav_get_bytes(&client, &cfg, &remote_db_url).await? {
+        if let Some(bytes) = fetch_remote_db(&client, &backend, remote_manifest.as_ref()).await? {
             if let Some(ref expected_sha) = remote_db_sha {
                 let actual_sha = sha256_hex(&bytes);
                 if &actual_sha != expected_sha {
@@ -546,13 +876,14 @@ pub async fn webdav_sync_now(
                 let _ = atomic_write(&pre_pull, old_local);
             }
             atomic_write(&db_path, &bytes)?;
+            record_app_db_snapshot(&db_path, &bytes);
             pulled_db = true;
             downloaded_files += 1;
             status = "pulled".to_string();
             message = if force_mode == Some("force_pull") {
                 "已采用云端版本覆盖本地（原本地快照已保存在 .lumir/backups/）".to_string()
             } else {
-                "已从 WebDAV 拉取最新知识库".to_string()
+                format!("已从 {} 拉取最新知识库", provider_label)
             };
         } else if force_mode == Some("force_pull") {
             return Err("云端尚未找到 db.json，无法采用云端版本覆盖本地".to_string());
@@ -564,18 +895,40 @@ pub async fn webdav_sync_now(
             message = if force_mode == Some("force_push") {
                 "已强制以本机版本覆盖云端".to_string()
             } else {
-                "已将本地更改推送到 WebDAV".to_string()
+                format!("已将本地更改推送到 {}", provider_label)
             };
         }
     } else {
-        // 双方同时修改 -> 冲突！安全保留本机，同时把云端快照存入 .lumir/backups/ 供用户一键解决
+        // 双方同时修改 -> 拉取远端快照存入 .lumir/backups/；若启用自动合并则交回前端三方合并
         let ts = now_millis();
-        if let Some(remote_bytes) = webdav_get_bytes(&client, &cfg, &remote_db_url).await? {
-            let backup_file = meta_dir
-                .join("backups")
-                .join(format!("db.conflict.{}.json", ts));
+        let backup_name = format!("db.conflict.{}.json", ts);
+        let mut saved_backup_file: Option<String> = None;
+        if let Some(remote_bytes) = fetch_remote_db(&client, &backend, remote_manifest.as_ref()).await? {
+            if let Some(ref expected_sha) = remote_db_sha {
+                let actual_sha = sha256_hex(&remote_bytes);
+                if &actual_sha != expected_sha {
+                    return Err("云端冲突副本完整性校验失败（SHA-256 不一致），已中止同步".to_string());
+                }
+            }
+            if serde_json::from_slice::<serde_json::Value>(&remote_bytes).is_err() {
+                return Err("云端冲突副本 JSON 格式损坏，已中止同步".to_string());
+            }
+            let backup_file = meta_dir.join("backups").join(&backup_name);
             atomic_write(&backup_file, &remote_bytes)?;
             conflict_backup_path = Some(backup_file.to_string_lossy().to_string());
+            saved_backup_file = Some(backup_name);
+        }
+        if cfg.auto_merge && saved_backup_file.is_some() {
+            return Ok(WebDavSyncResult {
+                status: "needs_merge".to_string(),
+                message: "检测到多端同时修改，正在自动执行实体级三方合并…".to_string(),
+                pulled_db: false,
+                uploaded_files: 0,
+                downloaded_files: 0,
+                conflict_backup_path,
+                conflict_backup_file: saved_backup_file,
+                synced_at: ts,
+            });
         }
         return Ok(WebDavSyncResult {
             status: "conflict".to_string(),
@@ -584,11 +937,12 @@ pub async fn webdav_sync_now(
             uploaded_files: 0,
             downloaded_files: 0,
             conflict_backup_path,
+            conflict_backup_file: saved_backup_file,
             synced_at: ts,
         });
     }
 
-    // 2. 先增量同步附件与手写墨迹（确保 sidecar 就绪后再提交 db.json 与 manifest）
+    // 2. 先并发增量同步附件与手写墨迹（限制最大并发 4，确保 sidecar 就绪后再提交 db.json 与 manifest）
     let remote_assets: BTreeMap<String, String> = remote_manifest
         .as_ref()
         .map(|m| {
@@ -610,82 +964,169 @@ pub async fn webdav_sync_now(
         })
         .unwrap_or_default();
 
-    let asset_plan = plan_file_sync(&local_assets, &remote_assets, pulled_db);
+    let semaphore = Arc::new(Semaphore::new(SIDECAR_CONCURRENCY));
     let mut merged_assets = remote_assets.clone();
-    for name in &asset_plan.to_upload {
-        if let Some(hash) = local_assets.get(name) {
-            let bytes = match fs::read(meta_dir.join("assets").join(name)) {
-                Ok(b) => b,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.to_string()),
-            };
-            let url = join_webdav_url(&cfg.url, &[&remote_dir, ".lumir", "assets", name]);
-            webdav_put_bytes(&client, &cfg, &url, bytes, "application/octet-stream").await?;
-            merged_assets.insert(name.clone(), hash.clone());
-            uploaded_files += 1;
-        }
-    }
-    for name in &asset_plan.to_download {
-        if let Some(hash) = remote_assets.get(name) {
-            let url = join_webdav_url(&cfg.url, &[&remote_dir, ".lumir", "assets", name]);
-            if let Some(bytes) = webdav_get_bytes(&client, &cfg, &url).await? {
-                if sha256_hex(&bytes) != *hash {
-                    return Err(format!("远端附件 {} 校验失败，已中止同步", name));
-                }
-                atomic_write(&meta_dir.join("assets").join(name), &bytes)?;
-                merged_assets.insert(name.clone(), hash.clone());
-                downloaded_files += 1;
-            }
-        }
-    }
-
-    let annot_plan = plan_file_sync(&local_annots, &remote_annots, pulled_db);
     let mut merged_annots = remote_annots.clone();
-    for name in &annot_plan.to_upload {
-        if let Some(hash) = local_annots.get(name) {
-            let bytes = match fs::read(meta_dir.join("annotations").join(name)) {
-                Ok(b) => b,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.to_string()),
-            };
-            let url = join_webdav_url(&cfg.url, &[&remote_dir, ".lumir", "annotations", name]);
-            webdav_put_bytes(&client, &cfg, &url, bytes, "application/json").await?;
-            merged_annots.insert(name.clone(), hash.clone());
-            uploaded_files += 1;
+
+    let asset_plan = plan_file_sync(&local_assets, &remote_assets, pulled_db);
+    let annot_plan = plan_file_sync(&local_annots, &remote_annots, pulled_db);
+
+    enum SidecarOutcome {
+        Uploaded { is_asset: bool, name: String, hash: String },
+        Downloaded { is_asset: bool, name: String, hash: String },
+        Skipped,
+    }
+
+    let mut join_set: JoinSet<Result<SidecarOutcome, String>> = JoinSet::new();
+
+    for name in asset_plan.to_upload {
+        if let Some(hash) = local_assets.get(&name).cloned() {
+            let sem = semaphore.clone();
+            let client = client.clone();
+            let backend = backend.clone();
+            let path = meta_dir.join("assets").join(&name);
+            join_set.spawn(async move {
+                let _permit = sem.acquire_owned().await.map_err(|e| e.to_string())?;
+                let bytes = match fs::read(&path) {
+                    Ok(b) => b,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(SidecarOutcome::Skipped);
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+                backend
+                    .put_bytes(
+                        &client,
+                        &[".lumir", "assets", &name],
+                        bytes,
+                        "application/octet-stream",
+                    )
+                    .await?;
+                Ok(SidecarOutcome::Uploaded { is_asset: true, name, hash })
+            });
         }
     }
-    for name in &annot_plan.to_download {
-        if let Some(hash) = remote_annots.get(name) {
-            let url = join_webdav_url(&cfg.url, &[&remote_dir, ".lumir", "annotations", name]);
-            if let Some(bytes) = webdav_get_bytes(&client, &cfg, &url).await? {
-                if sha256_hex(&bytes) != *hash {
-                    return Err(format!("远端墨迹 {} 校验失败，已中止同步", name));
+    for name in asset_plan.to_download {
+        if let Some(hash) = remote_assets.get(&name).cloned() {
+            let sem = semaphore.clone();
+            let client = client.clone();
+            let backend = backend.clone();
+            let path = meta_dir.join("assets").join(&name);
+            join_set.spawn(async move {
+                let _permit = sem.acquire_owned().await.map_err(|e| e.to_string())?;
+                if let Some(bytes) = backend
+                    .get_bytes(&client, &[".lumir", "assets", &name])
+                    .await?
+                {
+                    if sha256_hex(&bytes) != hash {
+                        return Err(format!("远端附件 {} 校验失败，已中止同步", name));
+                    }
+                    atomic_write(&path, &bytes)?;
+                    return Ok(SidecarOutcome::Downloaded { is_asset: true, name, hash });
                 }
-                atomic_write(&meta_dir.join("annotations").join(name), &bytes)?;
-                merged_annots.insert(name.clone(), hash.clone());
-                downloaded_files += 1;
-            }
+                Ok(SidecarOutcome::Skipped)
+            });
+        }
+    }
+    for name in annot_plan.to_upload {
+        if let Some(hash) = local_annots.get(&name).cloned() {
+            let sem = semaphore.clone();
+            let client = client.clone();
+            let backend = backend.clone();
+            let path = meta_dir.join("annotations").join(&name);
+            join_set.spawn(async move {
+                let _permit = sem.acquire_owned().await.map_err(|e| e.to_string())?;
+                let bytes = match fs::read(&path) {
+                    Ok(b) => b,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(SidecarOutcome::Skipped);
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+                backend
+                    .put_bytes(
+                        &client,
+                        &[".lumir", "annotations", &name],
+                        bytes,
+                        "application/json",
+                    )
+                    .await?;
+                Ok(SidecarOutcome::Uploaded { is_asset: false, name, hash })
+            });
+        }
+    }
+    for name in annot_plan.to_download {
+        if let Some(hash) = remote_annots.get(&name).cloned() {
+            let sem = semaphore.clone();
+            let client = client.clone();
+            let backend = backend.clone();
+            let path = meta_dir.join("annotations").join(&name);
+            join_set.spawn(async move {
+                let _permit = sem.acquire_owned().await.map_err(|e| e.to_string())?;
+                if let Some(bytes) = backend
+                    .get_bytes(&client, &[".lumir", "annotations", &name])
+                    .await?
+                {
+                    if sha256_hex(&bytes) != hash {
+                        return Err(format!("远端墨迹 {} 校验失败，已中止同步", name));
+                    }
+                    atomic_write(&path, &bytes)?;
+                    return Ok(SidecarOutcome::Downloaded { is_asset: false, name, hash });
+                }
+                Ok(SidecarOutcome::Skipped)
+            });
         }
     }
 
-    // 3. 附件同步完成后再上传主库 db.json，最后更新 sync-manifest.json（原子发布顺序）
+    while let Some(res) = join_set.join_next().await {
+        match res.map_err(|e| format!("并发同步任务异常: {}", e))?? {
+            SidecarOutcome::Uploaded { is_asset, name, hash } => {
+                if is_asset {
+                    merged_assets.insert(name, hash);
+                } else {
+                    merged_annots.insert(name, hash);
+                }
+                uploaded_files += 1;
+            }
+            SidecarOutcome::Downloaded { is_asset, name, hash } => {
+                if is_asset {
+                    merged_assets.insert(name, hash);
+                } else {
+                    merged_annots.insert(name, hash);
+                }
+                downloaded_files += 1;
+            }
+            SidecarOutcome::Skipped => {}
+        }
+    }
+
+    // 3. 附件同步完成后再上传主库（>=4KB 自动 gzip 压缩为 db.json.gz），最后更新 sync-manifest.json（原子发布顺序）
     if let Some(bytes) = pending_push_db {
-        webdav_put_bytes(&client, &cfg, &remote_db_url, bytes, "application/json").await?;
+        remote_compressed_flag = push_remote_db(&client, &backend, bytes).await?;
         uploaded_files += 1;
     }
 
-    let final_db_sha = fs::read(&db_path).ok().map(|b| sha256_hex(&b));
+    let final_db_bytes = fs::read(&db_path).ok();
+    let final_db_sha = final_db_bytes.as_deref().map(sha256_hex);
     let synced_at = now_millis();
 
     if uploaded_files > 0 || remote_manifest.is_none() {
         let next_manifest = SyncManifest {
             updated_at: synced_at,
             db_sha256: final_db_sha.clone(),
+            db_compressed: remote_compressed_flag,
             assets: merged_assets,
             annotations: merged_annots,
         };
         let manifest_bytes = serde_json::to_vec_pretty(&next_manifest).map_err(|e| e.to_string())?;
-        webdav_put_bytes(&client, &cfg, &manifest_url, manifest_bytes, "application/json").await?;
+        backend
+            .put_bytes(
+                &client,
+                &[".lumir", "sync-manifest.json"],
+                manifest_bytes,
+                "application/json",
+            )
+            .await?;
         if status == "up_to_date" {
             status = "pushed".to_string();
             message = format!("已同步 {} 个附件/墨迹文件至云端", uploaded_files);
@@ -693,6 +1134,10 @@ pub async fn webdav_sync_now(
     } else if downloaded_files > 0 && status == "up_to_date" {
         status = "pulled".to_string();
         message = format!("已从云端拉取 {} 个附件/墨迹文件", downloaded_files);
+    }
+
+    if let Some(ref bytes) = final_db_bytes {
+        let _ = write_sync_base_for_root(&app, &root, bytes);
     }
 
     save_local_sync_state(
@@ -710,6 +1155,7 @@ pub async fn webdav_sync_now(
         uploaded_files,
         downloaded_files,
         conflict_backup_path,
+        conflict_backup_file,
         synced_at,
     })
 }
@@ -791,5 +1237,73 @@ mod tests {
             join_webdav_url("https://dav.example.com/dav/", &["/LumirVault/", ".lumir", "db.json"]),
             "https://dav.example.com/dav/LumirVault/.lumir/db.json"
         );
+    }
+
+    #[test]
+    fn gzip_roundtrip_preserves_bytes_and_sha256() {
+        let sample = r#"{"schemaVersion":5,"cards":[{"id":"c1","text":"hello world hello world"}]}"#.repeat(200);
+        let compressed = gzip_compress(sample.as_bytes()).expect("gzip compress");
+        assert!(compressed.len() < sample.len(), "gzip should shrink repetitive JSON");
+        let decompressed = gzip_decompress(&compressed).expect("gzip decompress");
+        assert_eq!(sha256_hex(&decompressed), sha256_hex(sample.as_bytes()));
+    }
+
+    #[test]
+    fn legacy_webdav_config_deserializes_with_smart_defaults() {
+        let legacy = r#"{
+            "enabled": true,
+            "url": "https://dav.jianguoyun.com/dav/",
+            "username": "u@example.com",
+            "password": "pw",
+            "remoteDir": "LumirVault",
+            "autoSyncMinutes": 5
+        }"#;
+        let cfg: WebDavConfig = serde_json::from_str(legacy).expect("deserialize legacy config");
+        assert!(cfg.sync_on_startup);
+        assert!(cfg.sync_on_edit);
+        assert_eq!(cfg.edit_debounce_seconds, 20);
+        assert!(cfg.sync_on_focus);
+        assert!(cfg.auto_merge);
+        assert_eq!(cfg.provider, "webdav");
+        assert_eq!(cfg.s3_region, "auto");
+        assert_eq!(cfg.s3_prefix, "LumirVault");
+        assert!(cfg.s3_force_path_style);
+    }
+
+    #[test]
+    fn s3_config_serializes_and_deserializes_cleanly() {
+        let cfg = WebDavConfig {
+            enabled: true,
+            provider: "s3".to_string(),
+            s3_endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+            s3_region: "auto".to_string(),
+            s3_bucket: "lumir-notes".to_string(),
+            s3_access_key_id: "ak123".to_string(),
+            s3_secret_access_key: "sk456".to_string(),
+            s3_prefix: "LumirVault".to_string(),
+            s3_force_path_style: true,
+            ..WebDavConfig::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let parsed: WebDavConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed.provider, "s3");
+        assert_eq!(parsed.s3_bucket, "lumir-notes");
+        assert!(parsed.s3_force_path_style);
+        assert!(RemoteBackend::from_config(&parsed).is_ok());
+    }
+
+    #[test]
+    fn retryable_status_classification() {
+        assert!(is_retryable_status(StatusCode::TOO_MANY_REQUESTS));
+        assert!(is_retryable_status(StatusCode::BAD_GATEWAY));
+        assert!(is_retryable_status(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(is_retryable_status(StatusCode::GATEWAY_TIMEOUT));
+        assert!(is_retryable_status(StatusCode::REQUEST_TIMEOUT));
+        assert!(is_retryable_status(StatusCode::INTERNAL_SERVER_ERROR));
+
+        assert!(!is_retryable_status(StatusCode::UNAUTHORIZED));
+        assert!(!is_retryable_status(StatusCode::FORBIDDEN));
+        assert!(!is_retryable_status(StatusCode::NOT_FOUND));
+        assert!(!is_retryable_status(StatusCode::BAD_REQUEST));
     }
 }

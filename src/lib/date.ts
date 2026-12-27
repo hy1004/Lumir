@@ -13,6 +13,8 @@ export type DateKey = string;
 export type Timestamp = string;
 
 const WEEKDAYS_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+const WEEKDAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -67,24 +69,43 @@ export function todayKey(now: Date = new Date()): DateKey {
   return toDateKey(now);
 }
 
-/** '11月16日 周日' */
-export function formatMonthDay(key: DateKey): string {
+/** '11月16日 周日' / 'Nov 16 Sun' */
+export function formatMonthDay(key: DateKey, lang: 'zh' | 'en' = 'zh'): string {
   const d = parseDateKey(key);
-  if (Number.isNaN(d.getTime())) return key || '未知日期';
+  if (Number.isNaN(d.getTime())) return key || (lang === 'en' ? 'Unknown' : '未知日期');
+  if (lang === 'en') {
+    return `${MONTHS_EN[d.getMonth()]} ${d.getDate()} ${WEEKDAYS_EN[d.getDay()]}`;
+  }
   return `${d.getMonth() + 1}月${d.getDate()}日 ${WEEKDAYS_CN[d.getDay()]}`;
 }
 
 /**
- * 时间流分组标题：今天 / 昨天 / '11月14日 周五'。
+ * 时间流分组标题：今天 / 昨天 / '11月14日 周五'（英文：Today · Dec 18）。
  * 跨年时补年份，避免"2025 年 12 月"读成今年。
  */
-export function formatReadableDate(key: DateKey, today: DateKey = todayKey()): string {
+export function formatReadableDate(
+  key: DateKey,
+  today: DateKey = todayKey(),
+  lang: 'zh' | 'en' = 'zh',
+): string {
   const todayDate = parseDateKey(today);
   const target = parseDateKey(key);
   if (Number.isNaN(target.getTime()) || Number.isNaN(todayDate.getTime())) {
-    return key || '未知日期';
+    return key || (lang === 'en' ? 'Unknown' : '未知日期');
   }
   const diffDays = Math.round((startOfDay(todayDate).getTime() - startOfDay(target).getTime()) / 86_400_000);
+
+  if (lang === 'en') {
+    const mon = MONTHS_EN[target.getMonth()];
+    const day = target.getDate();
+    if (diffDays === 0) return `Today · ${mon} ${day}`;
+    if (diffDays === 1) return `Yesterday · ${mon} ${day}`;
+    const weekday = WEEKDAYS_EN[target.getDay()];
+    if (target.getFullYear() !== todayDate.getFullYear()) {
+      return `${mon} ${day}, ${target.getFullYear()} ${weekday}`;
+    }
+    return `${mon} ${day} ${weekday}`;
+  }
 
   if (diffDays === 0) return `今天 · ${target.getMonth() + 1}月${target.getDate()}日`;
   if (diffDays === 1) return `昨天 · ${target.getMonth() + 1}月${target.getDate()}日`;

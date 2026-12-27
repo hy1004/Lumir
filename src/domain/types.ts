@@ -197,7 +197,17 @@ export const BOARD_CARD_MAX_WIDTH = 520;
 /** 白板连线端点方位：卡片四边中点。 */
 export type BoardAnchor = 'top' | 'right' | 'bottom' | 'left';
 
-/** 白板连线：关系语义词 + 两端锚点方位（v8 的 Handle-to-Handle 贝塞尔连线）。 */
+/** 白板连线形态：贝塞尔曲线 / 直线 / 直角折线。 */
+export type BoardEdgeStyle = 'curve' | 'straight' | 'elbow';
+
+export const BOARD_EDGE_STYLES: readonly BoardEdgeStyle[] = ['curve', 'straight', 'elbow'];
+
+/** 白板连线箭头方向：单向终点 / 双向 / 无箭头。 */
+export type BoardEdgeArrow = 'end' | 'both' | 'none';
+
+export const BOARD_EDGE_ARROWS: readonly BoardEdgeArrow[] = ['end', 'both', 'none'];
+
+/** 白板连线：关系语义词 + 两端锚点方位 + 视觉样式（Heptabase 级关系连线）。 */
 export interface BoardEdge {
   id: string;
   fromItemId: string;
@@ -206,12 +216,43 @@ export interface BoardEdge {
   toAnchor?: BoardAnchor;
   /** 可选关系词，如「导致」「验证」「依赖」 */
   label?: string;
+  /** 连线路径形态（缺省 curve） */
+  style?: BoardEdgeStyle;
+  /** 虚线开关 */
+  dashed?: boolean;
+  /** 箭头方向（缺省 end） */
+  arrow?: BoardEdgeArrow;
+  /** 连线色彩（映射 SectionColor 低饱和色板） */
+  color?: SectionColor;
 }
 
-/** 看板列元信息（v3.2）：目前只有「待办列」一种列类型。 */
+/** 白板轻量画布元素：纯文本标注 / 便签纸 / 嵌套视图传送门（Heptabase Nested Whiteboard）。 */
+export type BoardTextNodeKind = 'text' | 'sticky' | 'portal';
+
+export interface BoardTextNode {
+  id: string;
+  kind: BoardTextNodeKind;
+  text: string;
+  posX: number;
+  posY: number;
+  width?: number;
+  height?: number;
+  color?: SectionColor;
+  /** kind='portal' 时指向的目标视图 id（白板 / 导图 / 看板 / PDF） */
+  targetViewId?: string;
+  fontSize?: 'sm' | 'md' | 'lg';
+}
+
+/** 看板列元信息（v3.2+）：待办列 + Notion 级列色 / WIP 限额 / 折叠态。 */
 export interface KanbanColumnMeta {
   /** 'todo' = 待办列：卡片显示勾选框、列头显示完成进度、列底可快速添加待办 */
   kind?: 'todo';
+  /** 列头强调色 */
+  color?: SectionColor;
+  /** 在制品上限（1–99），超出时列头琥珀/玫红提醒 */
+  wipLimit?: number;
+  /** 列折叠为窄竖条 */
+  collapsed?: boolean;
 }
 
 /** 导图节点高亮色板（对照 XMind 柔和配色，只映射设计 token）。 */
@@ -267,8 +308,16 @@ export const NODE_MARKER_LABELS: Record<NodeMarker, string> = {
   check: '已完成',
 };
 
-/** 导图布局结构（对照 XMind）：思维导图 / 右逻辑图 / 左逻辑图 / 组织结构图 / 树状图 / 时间轴。 */
-export type MindmapLayoutMode = 'mindmap' | 'logic' | 'logic_left' | 'org' | 'tree' | 'timeline';
+/** 导图布局结构（对照 XMind）：思维导图 / 右逻辑图 / 左逻辑图 / 组织结构图 / 树状图 / 时间轴 / 鱼骨图 / 括号图。 */
+export type MindmapLayoutMode =
+  | 'mindmap'
+  | 'logic'
+  | 'logic_left'
+  | 'org'
+  | 'tree'
+  | 'timeline'
+  | 'fishbone'
+  | 'brace';
 
 export const MINDMAP_LAYOUT_MODES: readonly MindmapLayoutMode[] = [
   'mindmap',
@@ -277,6 +326,8 @@ export const MINDMAP_LAYOUT_MODES: readonly MindmapLayoutMode[] = [
   'org',
   'tree',
   'timeline',
+  'fishbone',
+  'brace',
 ];
 
 export const MINDMAP_LAYOUT_LABELS: Record<MindmapLayoutMode, string> = {
@@ -286,7 +337,36 @@ export const MINDMAP_LAYOUT_LABELS: Record<MindmapLayoutMode, string> = {
   org: '组织结构图',
   tree: '树状图',
   timeline: '时间轴',
+  fishbone: '鱼骨图',
+  brace: '括号图',
 };
+
+/** 导图跨分支关联连线（对照 XMind Relationship）。 */
+export interface MindmapRelation {
+  id: string;
+  fromNodeId: string;
+  toNodeId: string;
+  label?: string;
+  color?: NodeColor;
+  dashed?: boolean;
+}
+
+/** 导图概要括号（对照 XMind Summary `}`）：框选若干兄弟主题并派生概要节点。 */
+export interface MindmapSummary {
+  id: string;
+  parentNodeId: string;
+  nodeIds: string[];
+  title: string;
+  color?: NodeColor;
+}
+
+/** 导图外框（对照 XMind Boundary）：包裹某分支及其子树或若干兄弟主题的半透明分组框。 */
+export interface MindmapBoundary {
+  id: string;
+  nodeIds: string[];
+  title?: string;
+  color?: SectionColor;
+}
 
 export const DEFAULT_MINDMAP_LAYOUT: MindmapLayoutMode = 'mindmap';
 
@@ -448,24 +528,36 @@ export const DEFAULT_MINDMAP_STYLE: Required<MindmapStyleConfig> = {
   autoNumbering: false,
 };
 
-/** 视图配置：旧 `edges` / `columns` 收进来，并新增画布视口记忆。 */
+/** 视图配置：旧 `edges` / `columns` 收进来，并新增画布视口记忆与专业视图扩展。 */
 export interface ViewConfig {
   /** 仅白板：连线集合 */
   edges?: BoardEdge[];
+  /** 仅白板：轻量文本标注 / 便签 / 嵌套视图传送门 */
+  boardTextNodes?: BoardTextNode[];
   /** 仅白板：整板布局锁定（开启后禁止拖拽/调尺寸/改分区归属，防误触，仍可平移缩放与阅读编辑） */
   boardLocked?: boolean;
   /** 仅看板：列定义（有序、非空、不重复） */
   columns?: string[];
   /** 画布视口（白板 / 导图共用；坐标为画布世界坐标，zoom 为缩放倍率） */
   viewport?: { x: number; y: number; zoom: number };
-  /** 仅看板：列级元信息，key = 列名（v3.2 待办列） */
+  /** 仅看板：列级元信息，key = 列名（待办列 / 列色 / WIP 限额 / 折叠态） */
   columnMeta?: Record<string, KanbanColumnMeta>;
+  /** 仅看板：卡片上显示封面图 */
+  kanbanShowCover?: boolean;
+  /** 仅看板：卡片上展示的结构化属性键列表 */
+  kanbanVisibleProps?: string[];
   /** 仅导图：叶片卡片显示比例（1 = 标准 196×96），v3.2 卡片比例滑条 */
   mindmapCardScale?: number;
-  /** 仅导图：布局结构（mindmap 左右平衡 / logic 向右逻辑图 / org 向下组织图） */
+  /** 仅导图：布局结构（mindmap / logic / logic_left / org / tree / timeline / fishbone / brace） */
   mindmapLayout?: MindmapLayoutMode;
   /** 仅导图：画布全局样式（配色主题 / 连线形态 / 背景纹路 / 间距密度） */
   mindmapStyle?: MindmapStyleConfig;
+  /** 仅导图：跨分支关联连线（XMind Relationship） */
+  mindmapRelations?: MindmapRelation[];
+  /** 仅导图：兄弟分支概要括号（XMind Summary） */
+  mindmapSummaries?: MindmapSummary[];
+  /** 仅导图：子树外框分组（XMind Boundary） */
+  mindmapBoundaries?: MindmapBoundary[];
   /** 仅 PDF 视图：旁路资产引用与阅读进度（v3.3） */
   pdf?: PdfViewConfig;
 }
@@ -612,6 +704,47 @@ export interface LibraryFolder {
   updatedAt: number;
 }
 
+/** Notion 级结构化卡片属性类型与定义。 */
+export type CardPropertyType =
+  | 'text'
+  | 'number'
+  | 'select'
+  | 'multi_select'
+  | 'status'
+  | 'priority'
+  | 'date'
+  | 'checkbox'
+  | 'url';
+
+export const CARD_PROPERTY_TYPES: readonly CardPropertyType[] = [
+  'text',
+  'number',
+  'select',
+  'multi_select',
+  'status',
+  'priority',
+  'date',
+  'checkbox',
+  'url',
+];
+
+export type CardPropertyValue = string | number | boolean | string[];
+
+export interface CardPropertyDef {
+  key: string;
+  label: string;
+  type: CardPropertyType;
+  options?: string[];
+  visible?: boolean;
+  width?: number;
+}
+
+export const DEFAULT_LIBRARY_PROPERTY_SCHEMA: readonly CardPropertyDef[] = [
+  { key: 'status', label: '状态', type: 'status', options: ['待开始', '进行中', '已完成', '已归档'], visible: true, width: 112 },
+  { key: 'priority', label: '优先级', type: 'priority', options: ['高', '中', '低'], visible: true, width: 88 },
+  { key: 'dueDate', label: '截止日期', type: 'date', visible: true, width: 120 },
+];
+
 export interface Library {
   id: string;
   title: string;
@@ -623,6 +756,8 @@ export interface Library {
   sortOrder: string;
   /** v10：库内文件夹；缺省 / 空数组 = 这个库还没有文件夹。文件夹随主库一起持久化。 */
   folders?: LibraryFolder[];
+  /** Notion 数据库表格视角：主库级自定义属性列定义 */
+  propertySchema?: CardPropertyDef[];
   createdAt: number;
 }
 
@@ -708,8 +843,26 @@ export interface ViewNodeItem extends ViewItemBase {
   italic?: boolean;
   /** 节点文字删除线 */
   strike?: boolean;
-  /** 节点轻量图标标记（对照 XMind Marker） */
+  /** 节点轻量图标标记（对照 XMind Marker，向后兼容单标） */
   marker?: NodeMarker;
+  /** 节点多图标标记（允许同时标优先级 + 星标 + 状态） */
+  markers?: NodeMarker[];
+  /** 节点任务勾选态（父节点自动聚合子任务完成进度环） */
+  task?: 'todo' | 'done';
+  /** 节点轻量备注（XMind Note，悬停/点击查看，不污染主库卡片流） */
+  note?: string;
+  /** 节点轻量标签胶囊（XMind Label） */
+  labels?: string[];
+  /** 节点气泡附注（XMind Callout） */
+  callout?: string;
+  /** 节点外链 URL（XMind Hyperlink） */
+  hyperlink?: string;
+  /** 自由主题标记（XMind Floating Topic：parentItemId === null && isFloating === true） */
+  isFloating?: boolean;
+  /** 自由主题在画布上的绝对坐标（世界坐标 px） */
+  floatingPos?: { x: number; y: number };
+  /** 单分支混合结构覆写（XMind Mixed Structure） */
+  structure?: MindmapLayoutMode;
   /** 分支自由布局下的相对偏移量（世界坐标 px；缺省 = 跟随自动布局） */
   freeOffset?: { x: number; y: number };
   /** 思维导图模式下自由拖拽到左/右侧后记住的展开侧 */
@@ -731,6 +884,8 @@ export interface ViewCardItem extends ViewItemBase {
   posY?: number;
   /** 仅白板：单卡自定义宽度（200–520px；缺省 248） */
   width?: number;
+  /** 仅白板：卡片语义强调色（Heptabase 风格卡片底色/顶条） */
+  cardColor?: SectionColor;
   /** 仅白板：卡片位置锁定（锁定后禁止拖动与调宽，防误触） */
   locked?: boolean;
   /** @deprecated v4 聚类标签；v5 加载时迁移成 Section，新代码不再读写 */
@@ -742,6 +897,8 @@ export interface ViewCardItem extends ViewItemBase {
   page?: number;
   /** v3.3：仅 PDF 视图：卡片在页内的归一化锚点区域（0–1）。 */
   anchorRect?: PdfAnchorRect;
+  /** 仅 PDF 视图：摘录高亮色（amber / jade / accent / rose） */
+  highlightColor?: 'amber' | 'jade' | 'accent' | 'rose';
 }
 
 export type ViewItem = ViewNodeItem | ViewCardItem | ViewSectionItem;
@@ -797,6 +954,14 @@ export interface CardBase {
   titleColor?: DocTitleColor;
   /** Lumir 2.0：文档标题对齐方式（缺省 left） */
   titleAlign?: DocTitleAlign;
+  /** Notion 风格页面图标（emoji） */
+  icon?: string;
+  /** Notion 风格页面封面（预设键如 preset:glacier 或图片 URL） */
+  cover?: string;
+  /** Obsidian 风格别名列表（参与 [[ 补全与未链接提及检测） */
+  aliases?: string[];
+  /** Notion 风格结构化属性键值对（状态 / 优先级 / 截止日期 / 自定义字段） */
+  properties?: Record<string, CardPropertyValue>;
   createdAt: number;
   updatedAt: number;
 }
@@ -856,6 +1021,12 @@ export interface AiPrefs {
   profiles?: Partial<Record<RemoteAiProviderMode, AiProviderProfile>>;
   /** 全局自定义写作与回答偏好（类似 Notion AI Custom Instructions） */
   customInstructions?: string;
+  /** 语义向量检索（Hybrid RAG）开关 */
+  embeddingEnabled?: boolean;
+  /** Embedding 模型名称（如 text-embedding-3-small / nomic-embed-text） */
+  embeddingModel?: string;
+  /** 可选独立 Embedding 接口地址（OpenAI 兼容 / Ollama，导出备份时自动剥离） */
+  embeddingBaseUrl?: string;
 }
 
 /**
@@ -890,7 +1061,12 @@ export type HeadingAlign = 'left' | 'center';
 /** 标题字号档位（全局缩放文档主标题与 H1–H6）。 */
 export type HeadingFontSize = 'sm' | 'md' | 'lg';
 
+/** 界面显示语言（简体中文 / English）。 */
+export type AppLanguage = 'zh' | 'en';
+
 export interface Prefs {
+  /** 界面语言（缺省 = 'zh'）。 */
+  language?: AppLanguage;
   /** v9：主界面当前 Tab（缺省 = 卡片）。 */
   activeTab?: AppTab;
   /** 当前选中的库（v9 里就是 `currentVaultId` 的持久化）。 */
@@ -929,6 +1105,16 @@ export interface Prefs {
   tagFilter?: string | null;
   /** 内置扩展模块开关覆写表：true = 开启，false = 关闭，缺省遵循模块默认配置。 */
   modules?: Record<string, boolean>;
+  /** 侧栏「工具与扩展」中显示「全局待办」（默认 true） */
+  enableTasksHub?: boolean;
+  /** 侧栏「工具与扩展」中显示「日历视图」（默认 true） */
+  enableCalendarView?: boolean;
+  /** 侧栏「工具与扩展」中显示「间隔复习」（默认 true） */
+  enableFlashcardsReview?: boolean;
+  /** 侧栏中部主库树下方显示「标签树」（默认 true） */
+  showTagTreeInSidebar?: boolean;
+  /** 侧栏主库树内是否直接展开单篇笔记（默认 false，仅展示主库/文件夹/空间视图骨架） */
+  showNotesInSidebarTree?: boolean;
   /** Lumir 2.0：是否在左侧栏底座展示「Lumir AI」工作台入口（默认 true） */
   showAiInSidebar?: boolean;
   /** Lumir 2.0：是否开启可选扩展「每日复盘（热力图）」（默认 false） */
@@ -939,6 +1125,16 @@ export interface Prefs {
   customCardTemplates?: CustomCardTemplate[];
   ai?: AiPrefs;
 }
+
+export type SidebarExtensionFlag =
+  | 'enableTasksHub'
+  | 'enableCalendarView'
+  | 'enableFlashcardsReview'
+  | 'showTagTreeInSidebar'
+  | 'showNotesInSidebarTree'
+  | 'showAiInSidebar'
+  | 'enableDailyReview'
+  | 'enableGraphView';
 
 /** 一次全量落盘的数据库快照。 */
 export interface CrystalDb {
