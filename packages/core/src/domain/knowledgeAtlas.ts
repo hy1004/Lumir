@@ -319,7 +319,7 @@ function extractCleanPhrases(text: string): string[] {
   return out;
 }
 
-function jaccardSet(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+function jaccardSet<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): number {
   if (a.size === 0 || b.size === 0) return 0;
   let inter = 0;
   const [small, large] = a.size <= b.size ? [a, b] : [b, a];
@@ -328,6 +328,27 @@ function jaccardSet(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
   }
   if (inter === 0) return 0;
   return inter / (a.size + b.size - inter);
+}
+
+type NeighborScore = { j: number; sim: number; pureSem: number };
+
+// 每张卡片只显示少量近邻。按得分插入，平分时保留原来的卡片顺序。
+function keepTopNeighbors(
+  list: NeighborScore[],
+  candidate: NeighborScore,
+  limit: number,
+  semantic: boolean,
+): void {
+  let pos = list.length;
+  while (pos > 0) {
+    const previous = list[pos - 1];
+    const delta = semantic ? candidate.pureSem - previous.pureSem : 0;
+    if ((delta || candidate.sim - previous.sim) <= 0) break;
+    pos -= 1;
+  }
+  if (pos >= limit) return;
+  list.splice(pos, 0, candidate);
+  if (list.length > limit) list.pop();
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,10 +1259,7 @@ export function buildKnowledgeAtlas(
       }
 
       const tagSim = jaccardSet(cardTagSets[i], cardTagSets[j]);
-      const coCiteSim = jaccardSet(
-        new Set([...explicitNeighbors[i]].map(String)),
-        new Set([...explicitNeighbors[j]].map(String)),
-      );
+      const coCiteSim = jaccardSet(explicitNeighbors[i], explicitNeighbors[j]);
       const directExplicit = explicitNeighbors[i].has(j) ? 1 : 0;
       const sameLib = cardA.libraryId === cardB.libraryId ? 1 : 0;
       const sameFolder = sameLib && cardA.folderId && cardA.folderId === cardB.folderId ? 1 : 0;
@@ -1273,18 +1291,18 @@ export function buildKnowledgeAtlas(
   const semanticEdges: AtlasEdge[] = [];
 
   for (let i = 0; i < n; i += 1) {
-    const scored: Array<{ j: number; sim: number; pureSem: number }> = [];
+    const topK: NeighborScore[] = [];
+    const topSemantic: NeighborScore[] = [];
     for (let j = 0; j < n; j += 1) {
       if (i === j) continue;
       const sim = simMatrix[i * n + j];
       const pureSem = pureSemMatrix[i * n + j];
       if (sim > 0.08 || pureSem > 0.08 || explicitNeighbors[i].has(j)) {
-        scored.push({ j, sim, pureSem });
+        const candidate = { j, sim, pureSem };
+        keepTopNeighbors(topK, candidate, kNeighbors, false);
+        if (pureSem >= 0.1 || sim >= 0.18) keepTopNeighbors(topSemantic, candidate, 5, true);
       }
     }
-    scored.sort((a, b) => b.sim - a.sim);
-
-    const topK = scored.slice(0, kNeighbors);
     for (const item of topK) {
       if (item.sim >= 0.12 || explicitNeighbors[i].has(item.j)) {
         knnAdj[i].push({ to: item.j, weight: item.sim });
@@ -1292,11 +1310,6 @@ export function buildKnowledgeAtlas(
     }
 
     // Connected Papers 风格：记录每个节点前 5 个语义最近邻（区分是否已建立显式双链）
-    const topSemantic = [...scored]
-      .filter((item) => item.pureSem >= 0.1 || item.sim >= 0.18)
-      .sort((a, b) => b.pureSem - a.pureSem || b.sim - a.sim)
-      .slice(0, 5);
-
     const vecI = localIdx.vectors.get(cards[i].id);
     for (const nb of topSemantic) {
       const vecJ = localIdx.vectors.get(cards[nb.j].id);
@@ -1569,7 +1582,9 @@ export function buildKnowledgeAtlas(
     for (let i = 0; i < n; i += 1) {
       for (let j = i + 1; j < n; j += 1) {
         const dx = xs[j] - xs[i] || 0.1;
+        if (Math.abs(dx) >= minClearance) continue;
         const dy = ys[j] - ys[i] || 0.1;
+        if (Math.abs(dy) >= minClearance) continue;
         const dist = Math.hypot(dx, dy);
         if (dist < minClearance) {
           const push = (minClearance - dist) * 0.45;
