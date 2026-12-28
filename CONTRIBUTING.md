@@ -1,52 +1,57 @@
 # Contributing to Lumir
 
-Thank you for your interest in contributing to **Lumir**! Every bug report, feature idea, documentation improvement, and pull request is welcome.
+Thank you for contributing to **Lumir**! Lumir is a **pnpm workspace monorepo** unifying **Desktop (`apps/desktop`)**, **Mobile (`apps/mobile`)**, and their shared kernel (**`packages/core`**).
+
+---
 
 ## Development Setup
 
 ### Prerequisites
 
-- **Node.js** 20+ (LTS recommended) and `npm`
-- **Rust** toolchain (`rustup` / `cargo`) — only required if you run or modify the Tauri desktop shell (`src-tauri/`)
-- Platform system libraries required by [Tauri 2](https://v2.tauri.app/start/prerequisites/) (WebView2 on Windows, Xcode Command Line Tools on macOS, WebKitGTK/libayatana-appindicator on Linux)
+- **Node.js** 20+ (LTS recommended) and **pnpm** 10+
+- **Rust** toolchain (`rustup` / `cargo`) + [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) — only required if running or editing `apps/desktop/src-tauri/`
+- **JDK 17+** & **Android SDK** — only required if compiling native Android APKs in `apps/mobile/android/`
 
-### Local Commands
-
-```bash
-npm install          # Install frontend dependencies
-npm run dev          # Start web dev server at http://127.0.0.1:1440
-npm run tauri:dev    # Start the native Tauri 2 desktop window
-npm run check        # Run TypeScript type check (tsc --noEmit)
-npm test             # Run Vitest unit tests
-npm run build        # Type check + production bundle
-```
-
-For Rust backend tests:
+### Common Monorepo Commands
 
 ```bash
-cd src-tauri
-cargo test
+pnpm install          # Install & link all workspace packages
+pnpm dev:desktop      # Start desktop web dev server (http://127.0.0.1:1440)
+pnpm dev:mobile       # Start mobile web dev server  (http://127.0.0.1:1430)
+pnpm tauri:dev        # Start native Tauri 2 desktop window
+pnpm check            # TypeScript check across @lumir/core, @lumir/desktop, and @lumir/mobile
+pnpm test             # Run Vitest unit tests across desktop & mobile
+pnpm test:rust        # Run Rust unit tests in apps/desktop/src-tauri
+pnpm build            # Type check + production bundles for desktop & mobile
+pnpm android:sync     # Build mobile frontend and sync into apps/mobile/android
 ```
 
-## Coding Guidelines
+---
 
-1. **Preserve Domain Invariants**: Any state mutation in `src/domain/ops.ts` or migration in `src/domain/migrate.ts` must keep `checkInvariants(db)` returning an empty array (`[]`). Add unit tests in `tests/` whenever you add or change domain operations.
-2. **Local-First & Offline-Safe**: Core editing, search, views, PDF reading, and the local fallback AI engine must work without network access. Remote AI calls must degrade gracefully to local behavior on failure.
-3. **Zero Unsafe Evaluation**: Never introduce `eval()` or `new Function()` for interactive cards or expressions (use `src/lib/safeFormula.ts`).
-4. **Desktop & Web Parity**: Guard all Tauri native calls behind `isTauriRuntime()` (`src/lib/platform.ts`) so browser previews and Vitest runs never throw on missing Tauri IPC.
-5. **Security on Native Paths**: Any file path or remote manifest filename touched by Rust commands in `src-tauri/src/` must be sanitized against directory traversal (`../`, separators, drive prefixes).
+## Coding & Dual-Platform Guidelines
+
+See [AGENTS.md](./AGENTS.md) and [docs/DUAL_PLATFORM_SYNC.md](./docs/DUAL_PLATFORM_SYNC.md) for the complete dual-platform contract. Key rules:
+
+1. **Single Source of Truth (`packages/core`)**: Put all pure domain types, ops, selectors, migrations, 3-way sync merge logic, AI modules, and pure formatting utilities in `packages/core/src/`. Never duplicate shared logic across `apps/desktop` and `apps/mobile`.
+2. **Synchronized Dual-Platform Changes**: When adding or changing user-facing features, wire both `apps/desktop` and `apps/mobile` (adapting interaction patterns to desktop vs. touch) unless the feature is explicitly platform-exclusive (e.g., Tauri local Vault / MCP server, or Capacitor Android system bars).
+3. **Preserve Domain Invariants**: Any mutation in `packages/core/src/domain/ops.ts` or migration in `packages/core/src/domain/migrate.ts` must keep `checkInvariants(db)` returning `[]`.
+4. **Local-First & Offline-Safe**: Core editing, search, views, PDF reading, and local fallback AI must work offline. Guard native calls behind `isTauriRuntime()` or Capacitor runtime checks so browser previews and Vitest runs never throw.
+5. **Zero Unsafe Evaluation**: Never introduce `eval()` or `new Function()` (use `@lumir/core/lib/safeFormula`).
+6. **Security on Native Paths**: Any path or remote filename handled in `apps/desktop/src-tauri/src/` or `apps/mobile/android/` must be sanitized against directory traversal.
+
+---
 
 ## Submitting a Pull Request
 
-1. Fork the repository and create a feature branch from `main`.
-2. Keep changes focused and well-scoped. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) to orient yourself in the codebase.
-3. Verify all checks pass before opening a PR:
-   - `npm run check`
-   - `npm test`
-   - `npm run build`
-   - `cargo test` (if `src-tauri/` was touched)
-4. Describe *what* changed, *why*, and how you verified it in the PR description.
+1. Fork the repository and create a branch from `main`.
+2. Verify all gates pass before opening a PR:
+   - `pnpm check`
+   - `pnpm test`
+   - `pnpm build`
+   - `pnpm test:rust` (if `apps/desktop/src-tauri/` was touched)
+   - `pnpm android:sync` (if `apps/mobile/` or Capacitor plugins were touched)
+3. Note in the PR description how both Desktop and Mobile were updated or why a change is platform-exclusive.
 
 ## Third-Party Licenses Note
 
-Lumir is licensed under the **MIT License**. Note that the rich-text editor dependency `@blocknote/*` is licensed under **MPL-2.0**. When contributing, do not copy MPL-2.0 source code directly into Lumir's files without complying with MPL-2.0 file-level requirements.
+Lumir is licensed under the **MIT License**. Note that `@blocknote/*` is licensed under **MPL-2.0**. Do not copy MPL-2.0 source code directly into Lumir's files without complying with MPL-2.0 file-level requirements.

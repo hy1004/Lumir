@@ -1,0 +1,29 @@
+{
+  "name": "@lumir/core",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared framework-free domain, AI, storage, i18n, and utility kernel for Lumir Desktop & Mobile",
+  "exports": {
+    "./domain/*": "./src/domain/*.ts",
+    "./ai": "./src/ai/index.ts",
+    "./ai/*": "./src/ai/*.ts",
+    "./data/*": "./src/data/*.ts",
+    "./lib/*": "./src/lib/*.ts",
+    "./i18n": "./src/i18n/index.ts"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "heic2any": "^0.0.4",
+    "katex": "^0.19.1",
+    "pdfjs-dist": "^4.10.38",
+    "perfect-freehand": "^1.2.3"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

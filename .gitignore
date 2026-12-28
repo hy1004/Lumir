@@ -3,25 +3,49 @@ node_modules/
 
 # Build outputs
 dist/
+dist-ssr/
+apps/*/dist/
+packages/*/dist/
 src-tauri/target/
+apps/desktop/src-tauri/target/
 
 # Logs
+logs/
 *.log
 npm-debug.log*
+pnpm-debug.log*
 
 # Environment & local secrets
 .env
 .env.*
 !.env.example
+*.local
 *.local.json
 
 # Editor / OS
 .DS_Store
 Thumbs.db
-.vscode/
+.vscode/*
+!.vscode/extensions.json
 .idea/
 
 # Test / local debug artifacts
 .audit/
 .shots/
+.tmp/
+.vitest/
+test-results/
+.playwright/
+.verify-tmp/
 coverage/
+
+# Android / Capacitor (apps/mobile)
+apps/mobile/android/.gradle/
+apps/mobile/android/build/
+apps/mobile/android/app/build/
+apps/mobile/android/local.properties
+apps/mobile/android/capacitor-cordova-android-plugins/build/
+apps/mobile/android/app/src/main/assets/public/
+apps/mobile/android/app/src/main/assets/capacitor.config.json
+apps/mobile/android/app/src/main/assets/capacitor.plugins.json
+apps/mobile/release/

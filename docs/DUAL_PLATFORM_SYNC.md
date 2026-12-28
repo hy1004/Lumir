@@ -1,0 +1,61 @@
+# 双端同步开发规范（Desktop ↔ Mobile Sync Guide）
+
+> 本文档定义了 Lumir Monorepo 中 **桌面端（`@lumir/desktop`）** 与 **移动端（`@lumir/mobile`）** 保持长期功能对齐、数据互通与代码同步的标准工程流程。
+
+---
+
+## 1. 分层策略：什么共享，什么端侧适配
+
+| 层级 | 所在目录 | 维护原则 |
+| --- | --- | --- |
+| **共享内核层** | `packages/core/src/{domain,ai,data,lib,i18n}` | **单一真相源（Single Source of Truth）**。只改一次，双端自动生效。禁止把共享逻辑复制进 `apps/*`。 |
+| **双端适配 UI 与 Store** | `apps/desktop/src/` 与 `apps/mobile/src/` | **同能力、异交互**：保持一致的数据语义、功能开关与状态行为，但尊重桌面鼠标键盘与移动单手触控的交互习惯。 |
+| **原生桥接层** | `apps/desktop/src-tauri/` 与 `apps/mobile/android/` | 按各自原生运行环境实现（Tauri Rust vs Capacitor Android Java），但跨端协议（WebDAV / S3 / `.lumir` 归档）必须严格字节级兼容。 |
+
+---
+
+## 2. 双端功能对齐矩阵（Parity Matrix）
+
+| 能力域 | `@lumir/core` | Desktop (`apps/desktop`) | Mobile (`apps/mobile`) | 说明 |
+| --- | :---: | :---: | :---: | --- |
+| Schema v5 数据模型 / 不变量 / 迁移 | ✅ | ✅ | ✅ | 完全共享 `packages/core/src/domain/` |
+| 实体级三方自动合并 (`syncMerge`) | ✅ | ✅ | ✅ | 共享 `PORTABLE_PREF_KEYS` 与冲突副本机制 |
+| 富文本编辑器（BlockNote + 数学 + 双链 + 行内 `#标签`） | 部分 | ✅ | ✅ | 编辑器核心 schema/blocks 同步演进 |
+| 自由白板（嵌套分区 / 连线 / 墨迹 / 语义缩放） | ✅ | ✅ | ✅ | 桌面额外支持一键自动整理 (`boardAutoOrganize`)，可按需接入移动端 |
+| 思维导图（彩虹分支 / 样式 / 叶片 / 演说模式） | ✅ | ✅ | ✅ | 双端对齐 |
+| 多列看板（待办列 / 完成态 / 拖拽排序） | ✅ | ✅ | ✅ | 桌面拖拽 + 移动长按抬升拖拽 |
+| PDF 阅读 / 墨迹批注 / 文本检索 / 区域摘录 | ✅ | ✅ | ✅ | 双端对齐 |
+| 拼装成文（AssembleView）与 `.docx` / MD / HTML 导出 | ✅ | ✅ | ✅ | 格式化内核共享 `shareFormat.ts`，文件出口分端适配 |
+| 知识图谱 & 知识地图（Knowledge Atlas） | ✅ | ✅ | ✅ | 语义版图引擎共享 `knowledgeAtlas.ts` |
+| 日历视图 / 任务中心 / FSRS 间隔复习 / 数据库表格 | ✅ | ✅ | ✅ | 核心计算完全共享 `domain/{calendar,tasks,fsrs}` |
+| Lumir AI（伴随对话 / 向量检索 / AI 园丁 / 闪卡生成 / 内联 AI） | ✅ | ✅ | ✅ | AI 引擎 100% 共享 `packages/core/src/ai/` |
+| 网页剪藏 & 模板库 & 自定义交互卡工坊 | 部分 | ✅ | ✅ | 桌面走 Rust 抓源 + CORS 回落，移动走原生/代理抓源 |
+| WebDAV / S3 增量同步 & `.lumir` 归档 | ✅ | ✅ | ✅ | Rust (`webdav.rs`/`s3.rs`) ↔ Android (`WebDavPlugin`/`mobileS3.ts`) 协议互通 |
+| 本地透明文件夹 Vault + Markdown 镜像 | 部分 | ✅（专属） | — | 桌面本地文件系统专属能力 |
+| 内置 Streamable HTTP MCP Server | — | ✅（专属） | — | 桌面外部 AI Agent 操控专属能力 |
+| Android 原生系统栏 / 边缘返回 / 系统分享面板 | — | — | ✅（专属） | 移动端 Capacitor 原生能力 |
+
+---
+
+## 3. 每次开发新功能 / 修 Bug 的标准同步流程（SOP）
+
+### Step 1：先下沉到 `packages/core`
+- 凡涉及数据结构（`types.ts`）、写操作（`ops.ts`）、读选择器（`selectors.ts`）、不变量（`invariants.ts`）、迁移（`migrate.ts`）、同步合并（`syncMerge.ts`）、AI 逻辑、格式化与纯算法，**必须直接写在 `packages/core/src/`**。
+- 如果新增了 `Prefs` 字段，必须同步更新 `packages/core/src/domain/syncMerge.ts` 的 `PORTABLE_PREF_KEYS` 或 `LOCAL_ONLY_PREF_KEYS`，以及 `migrate.ts` 的规范化逻辑。
+
+### Step 2：双端同步接入 UI 与 Store
+- 在 `apps/desktop/src/` 中接入桌面端 Store Action、UI 入口、快捷键与（如适用）MCP 工具（`apps/desktop/src/mcp/`）。
+- 在 `apps/mobile/src/` 中同步接入移动端 Store Action 与触控友好的 UI 入口（Sheet / Tab / 手势），确保不出现“桌面有新字段、移动读不到或丢入口”的割裂。
+
+### Step 3：同步补齐测试与文档
+- 在 `apps/desktop/tests/` 与 `apps/mobile/tests/` 中补充对应单测（跨端同步协议变动必须覆盖 `cross-platform-sync.test.ts` 与 `mobile-s3-sync.test.ts`）。
+- 如有新能力或架构调整，更新本表与 `CHANGELOG.md`。
+
+### Step 4：全仓门禁验收（提交前必跑）
+```bash
+pnpm check          # 校验 @lumir/core + @lumir/desktop + @lumir/mobile 类型
+pnpm test           # 运行双端全部 Vitest 单测
+pnpm build          # 验证双端 Vite 生产构建
+pnpm test:rust      # 若修改了 apps/desktop/src-tauri/
+pnpm android:sync   # 若修改了 apps/mobile/ 前端或 Capacitor 插件配置
+```

@@ -1,10 +1,10 @@
 <p align="left">
-  <img src="./public/lumir-icon.svg" alt="Lumir" width="48" height="48" />
+  <img src="./apps/desktop/public/lumir-icon.svg" alt="Lumir" width="48" height="48" />
 </p>
 
 # Lumir
 
-一个本地优先的桌面笔记工具，核心思路就两件事：**快速无感记录**，以及**随时重新整理**。
+一个本地优先的**桌面端 + 移动端双端统一**个人知识工作台（Monorepo），核心思路始终只有两件事：**快速无感记录**，以及**随时重新整理**。
 
 [![CI](https://github.com/weeryee666233/Lumir/actions/workflows/ci.yml/badge.svg)](https://github.com/weeryee666233/Lumir/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/weeryee666233/Lumir?include_prereleases&label=release)](https://github.com/weeryee666233/Lumir/releases)
@@ -13,99 +13,100 @@
 [English](./README.md) | 简体中文
 
 <p align="center">
-  <img src="./docs/images/board.png" alt="Lumir 自由白板视图：嵌套分区与带关系词连线" width="100%" />
+  <img src="./docs/desktop/images/board.png" alt="Lumir 自由白板视图：嵌套分区与带关系词连线" width="100%" />
 </p>
+
+---
+
+## Monorepo 双端融合架构
+
+项目采用主流大厂/开源标准的 `pnpm` Workspace Monorepo 架构，将 **桌面端（Tauri 2 + React + MCP）** 与 **移动端（Capacitor 8 + Android + React）** 统一在同一仓库下，共享无框架核心内核 `@lumir/core`：
+
+```text
+├── packages/
+│   └── core/          # @lumir/core — 双端共享单一真相层（Schema v5 领域层 / AI 引擎 / 同步合并 / 检索 / 纯工具）
+├── apps/
+│   ├── desktop/       # @lumir/desktop — 桌面工作台（React + Vite + Tauri 2 Rust 后端 + 内置 MCP 服务）
+│   └── mobile/        # @lumir/mobile  — 移动与 Android 客户端（React + Vite + Capacitor 8 原生壳）
+├── deploy/            # 自建同步服务端模板（WebDAV / MinIO S3 / Cloudflare Worker）
+├── docs/              # 统一文档中心（架构 / 产品 / 设计 / 双端同步规范 + desktop/ 与 mobile/ 子目录）
+└── AGENTS.md          # 双端同步开发与验收工程契约
+```
+
+核心数据模型、迁移、三方同步合并、检索、AI 引擎与导出格式化只需在 `packages/core` 修改一次，双端立即同步生效。
 
 ---
 
 ## 为什么做 Lumir
 
-用传统笔记软件经常会卡在两头：记录的时候要选文件夹、想标题、挑模板，灵感早就跑了；而主打速记的工具虽然记起来快，攒多了却是一堆扁平碎片，真到写文章、理思路的时候根本无从下手。
-
-Lumir 把「记」和「理」拆开来做：
-
 1. **先无感记下来，别在写的时候纠结分类**  
-   随时按 `⌘N` / `Ctrl+N` 呼出随手记，敲两句按 `⌘↵` 就关掉，不用先建目录、不用想结构。顺手打个 `#标签` 就行，没空管就先留在收集箱和时间流里；看 PDF 看到重点，也可以直接框选（连同手写批注一起）摘成一张卡片，不打断阅读。
+   桌面端随时按 `⌘N` / `Ctrl+N` 呼出随手记，敲两句按 `⌘↵` 即存；移动端通过底部常驻速记入口单手落笔。顺手打个 `#标签` 即可，支持网页剪藏、模板库，看 PDF 也可以直接钢笔/荧光笔批注并框选摘录成卡片。
 
 <p align="center">
-  <img src="./docs/images/quick-capture.png" alt="在时间流上方呼出随手记弹窗" width="100%" />
+  <img src="./docs/desktop/images/quick-capture.png" alt="在时间流上方呼出随手记弹窗" width="100%" />
 </p>
 
-2. **需要的时候，再反复重新整理和重组**  
-   等碎片攒够了或者要做项目、写长文时，再把这些卡片拉出来重新组织：拖进白板分区连线、挂到思维导图分支里、丢进看板排待办，或者让 AI 帮你批量归库、理标签、起草白板和导图结构。每张卡只存一份，结构可以随时推翻重排，不复制原文、也不怕把原笔记改乱；整理顺了之后，还能一键按视图顺序拼成长文导出。
+2. **需要时再反复重组，改一处双端全局同步**  
+   每张卡片在主库只存一份，可同时投影到**自由白板**（嵌套分区、磁吸归组、关系连线、手写墨迹、自动整理）、**思维导图**、**多列看板**（含待办勾选列）、**PDF 空间**、**知识图谱**、**知识地图（语义缩放版图）**、**日历 / 任务中心 / FSRS 间隔复习 / 数据库表格**，整理顺后可一键拼装成长文导出 Markdown、Word（`.docx`）、图片、PDF 或 `.lumir` 无损归档。
 
 <p align="center">
-  <img src="./docs/images/mindmap.png" alt="思维导图视图：彩虹分支、状态轻标与挂载卡片" width="100%" />
+  <img src="./docs/desktop/images/mindmap.png" alt="思维导图视图：彩虹分支、状态轻标与挂载卡片" width="100%" />
 </p>
 
 <p align="center">
-  <img src="./docs/images/split-ai.png" alt="宽屏三栏并排：白板画布、BlockNote 伴随编辑、反向链接与 Lumir AI" width="100%" />
+  <img src="./docs/desktop/images/split-ai.png" alt="宽屏三栏并排：白板画布、BlockNote 伴随编辑、反向链接与 Lumir AI" width="100%" />
 </p>
 
-## 主要功能
+---
 
-- **快速无感记录** — 全局随手记弹窗（`⌘N`）、待归库收集箱、行内 `#标签`、12 周热力图，以及全局秒搜（`⌘K`），想到什么直接记，零前置门槛。
-- **多视图反复重整** — 同一张卡片可以直接复用在自由白板（嵌套分区、磁吸归组、关系连线、手写墨迹）、思维导图（多级折叠和自定义样式）和看板（支持勾选完成态的待办列）里，换着角度理思路，改一处全部同步。
-- **PDF 边看边摘** — 离线打开最高 120MB 的本地 PDF，直接在页面上用钢笔/荧光笔批注，框选一块区域即可生成锚定页码的卡片，直接进入后续整理流程。
-- **富文本编辑与双链** — 基于 BlockNote，支持表格、代码块、待办、文档内手写画布块，以及 `[[卡片]]` 双向引用、卡片内嵌和反向链接面板。
-- **一键拼装成文与导出** — 白板、导图、看板或 PDF 摘录理顺之后，可以按顺序直接拼成一篇长文，导出 Markdown、Word（`.docx`）、图片、PDF 或 JSON 备份。
-- **交互小卡片** — 内置显存测算、决策权重矩阵、自定义公式计算和抽认卡（用独立表达式解析器计算，不用 `eval`）。
-- **帮你整理的 AI 侧栏（`⌘J` / `Ctrl+J`）** — 自带离线本地引擎，也可接 OpenAI / Ollama / Claude / DeepSeek。擅长帮收集箱归库、清理标签、自动排白板和导图；回答会标出引用了哪几张卡，所有修改先出提案让你勾选确认，改完也能一键撤回。
-- **内置 MCP 服务（外部 AI 直控）** — 桌面端内置本机 Streamable HTTP MCP 服务端（默认 `http://127.0.0.1:14410/mcp`，在「设置 → MCP 外部操控」可配置端口与可选 Bearer Token），支持 Antigravity、Cursor、Claude Code 等外部智能体实时检索、读写卡片、阅读 PDF 文本、搭建白板/导图/看板并操控界面导航（所有写入支持 `⌘Z` / `Ctrl+Z` 撤销）；同时提供零依赖 stdio 桥接脚本（`scripts/lumir-mcp-stdio.mjs`），兼容仅支持 stdio 的 MCP 客户端（如 Claude Desktop）。
+## 核心能力（桌面端 ↔ 移动端同步演进）
 
-## 数据存在哪
+- **快速记录与秒级检索** — 随手记、收集箱、轻量行内 `#标签`、12 周热力图、模板库、网页剪藏与万卡级 BM25 全文秒搜（`⌘K`）。
+- **多态空间与结构视图** — 白板、导图、看板、PDF 离线批注与摘录（最高 120MB）、知识图谱、语义缩放知识地图、日历、全局待办、数据库表格与 FSRS 间隔复习。
+- **富文本与双链** — BlockNote 编辑器，支持 KaTeX 数学公式、表格、代码块、文档内手写墨迹块、`[[卡片]]` 引用、全文内嵌与反向链接。
+- **可控的 Lumir AI（`⌘J` / `Ctrl+J`）** — 内置离线兜底引擎，并支持 OpenAI / Claude / DeepSeek / Ollama；提供向量/语义混合检索、AI 知识园丁、闪卡生成、编辑器内联 AI 与可撤销的结构化提案。
+- **跨端无损同步（Desktop ↔ Mobile）** — 双端共享实体级三方自动合并引擎（`mergeCrystalDb`），支持 **WebDAV 增量同步**（坚果云 / Nextcloud / Alist / 群晖）、**S3 对象存储同步**（Cloudflare R2 / AWS S3 / MinIO）与离线 **`.lumir` 完整备份包**；仓库自带 [`deploy/self-hosted-sync/`](./deploy/self-hosted-sync/README.md) 一键自建同步模板。
+- **端侧原生增强**：
+  - **桌面端（`apps/desktop`）**：本地透明 Vault 文件夹（`.lumir/db.json` + `notes/**/*.md` 实时 Markdown 镜像 + 按小时轮转备份）、多标签分栏工作台，以及内置本机 **Streamable HTTP MCP 服务**（`http://127.0.0.1:14410/mcp` + `apps/desktop/scripts/lumir-mcp-stdio.mjs`），供 Antigravity / Cursor / Claude 等外部智能体实时操控。
+  - **移动端（`apps/mobile`）**：移动优先三栏导航（卡片 / 视图 / 我的）、Android 15+/16 Edge-to-Edge 安全区适配、原生 Android `WebDavPlugin`（无 CORS 限制）、手势交互与系统分享面板。
 
-- **纯浏览器开发模式（`npm run dev`）**：存在本机 IndexedDB 里，断网也能用。
-- **桌面端 Vault 模式（Tauri）**：在设置里选一个本机文件夹就行：
-  - `.lumir/db.json` 存主数据，`.lumir/backups/` 自动按小时保留 12 份轮转备份。
-  - `notes/` 目录会持续把所有未删除的卡片镜像成带 YAML Frontmatter 的普通 `.md` 文件，随时可以用 VS Code、Obsidian 或 Git 直接看。
-  - PDF、图片和手写墨迹分开存在 `.lumir/` 下面，不拖慢保存速度。
-  - 内置 **WebDAV 增量同步**（支持坚果云、Nextcloud、Alist、群晖 NAS 等）。如果两台设备同时改了，会保留本机版本，并把云端快照另存到 `.lumir/backups/`，不会直接覆盖。
-  - AI 的 API Key 单独存在系统的应用配置目录（`lumir-ai-prefs.json`），不放进 Vault 目录里，避免开网盘同步时把 Key 传上去。
+---
 
-## 本地运行
+## 本地运行与构建
 
-需要 **Node.js 20+**；如果要跑或打包桌面客户端，需要安装 **Rust** 和 [Tauri 2 系统依赖](https://v2.tauri.app/start/prerequisites/)。
+环境要求：**Node.js 20+** 与 **pnpm 10+**。
+- 运行或打包桌面原生客户端需安装 **Rust** 及 [Tauri 2 系统依赖](https://v2.tauri.app/start/prerequisites/)；
+- 打包 Android APK 需安装 **JDK 17+** 与 **Android SDK**。
 
 ```bash
-npm install
-npm run dev          # 网页版开发服务器 http://127.0.0.1:1440
-npm run tauri:dev    # 启动 Tauri 2 原生桌面窗口
+pnpm install
+
+# 启动开发服务器
+pnpm dev:desktop      # 桌面端网页预览 http://127.0.0.1:1440
+pnpm dev:mobile       # 移动端网页预览 http://127.0.0.1:1430
+pnpm tauri:dev        # 启动 Tauri 2 原生桌面窗口
+
+# 全仓质量门禁（双端同步校验）
+pnpm check            # TypeScript 严格类型检查（core + desktop + mobile）
+pnpm test             # 双端全部 Vitest 单元测试与跨端同步互通测试
+pnpm test:rust        # 桌面 Rust 后端单元测试（apps/desktop/src-tauri）
+pnpm build            # 双端前端生产构建（desktop + mobile）
+
+# 原生端打包
+pnpm tauri:build      # 打包桌面端安装包（Windows / macOS / Linux）
+pnpm android:sync     # 构建移动端 dist/ 并同步至 apps/mobile/android
+pnpm android:apk      # 同步并编译 Android Debug APK
 ```
 
-检查、测试与打包：
+---
 
-```bash
-npm run check        # TypeScript 类型检查
-npm test             # 运行单元测试
-npm run build        # 构建前端产物
-npm run tauri:build  # 打包桌面安装包
+## 文档导航与参与贡献
 
-cd src-tauri && cargo test
-```
-
-## 常用快捷键
-
-- `⌘N` / `Ctrl+N` — 随手记（`⌘↵` 保存）
-- `⌘K` / `Ctrl+K` — 全局搜索与命令面板
-- `⌘J` / `Ctrl+J` — 打开 / 收起 AI 侧栏
-- `⌘⇧J` / `Ctrl+Shift+J` — 编辑器内联 AI
-- `⌘\` / `Ctrl+\` — 折叠 / 展开左侧栏
-- `⌘,` / `Ctrl+,` — 打开设置
-
-## 后续计划
-
-- [ ] 英文界面国际化（i18n），欢迎 PR 一起完善
-- [ ] 将 AI API Key 与 WebDAV 密码接入系统钥匙串（Keychain / Credential Manager）
-- [ ] 支持在外部修改 `notes/` 镜像 Markdown 后双向回写
-- [ ] 完善 macOS / Linux 实机适配（目前主要在 Windows 上测过，跨平台安装包已接入 GitHub Actions）
-
-## 文档与参与贡献
-
-- [架构说明](./docs/ARCHITECTURE.md) — 数据模型、目录结构与本地 Vault 存储格式
-- [贡献指南](./CONTRIBUTING.md) — 开发流程与 PR 检查清单
-- [更新日志](./CHANGELOG.md) — 版本变更记录
-- [安全说明](./SECURITY.md) — 凭证隔离模型与漏洞反馈方式
+- [文档总索引](./docs/README.md) — 共享文档、桌面端文档与移动端文档全览
+- [架构说明](./docs/ARCHITECTURE.md) — Monorepo 目录结构、Schema v5、本地 Vault 与 Android 原生桥接
+- [双端同步开发规范](./docs/DUAL_PLATFORM_SYNC.md) — 功能对齐矩阵与双端同步修改 SOP
+- [工程与智能体规范](./AGENTS.md) — 双端代码边界与必跑验证命令
+- [贡献指南](./CONTRIBUTING.md) · [更新日志](./CHANGELOG.md) · [安全说明](./SECURITY.md)
 
 ## 协议
 
