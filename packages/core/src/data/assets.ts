@@ -51,7 +51,7 @@ export interface CrystalAssetStore {
   getPageStrokes(viewId: string, page: number): Promise<InkStroke[]>;
   putPageStrokes(viewId: string, page: number, strokes: InkStroke[]): Promise<void>;
   listViewAnnotatedPages(viewId: string): Promise<number[]>;
-  listAllAnnotations?(): Promise<AnnotationPageRecord[]>;
+  listAllAnnotations?(includeCleared?: boolean): Promise<AnnotationPageRecord[]>;
   deleteViewAnnotations(viewId: string): Promise<void>;
   getPdfTextPages(assetId: string): Promise<string[] | null>;
   putPdfTextPages(assetId: string, pages: string[]): Promise<void>;
@@ -123,10 +123,7 @@ export class MemoryAssetStore implements CrystalAssetStore {
 
   async putPageStrokes(viewId: string, page: number, strokes: InkStroke[]): Promise<void> {
     const key = annotationPageKey(viewId, page);
-    if (strokes.length === 0) {
-      this.annotations.delete(key);
-      return;
-    }
+    // 空数组标记主动擦除，和从未下载的页区分。归档及页码列表仍只包含非空页。
     this.annotations.set(key, {
       key,
       viewId,
@@ -144,10 +141,10 @@ export class MemoryAssetStore implements CrystalAssetStore {
     return pages.sort((a, b) => a - b);
   }
 
-  async listAllAnnotations(): Promise<AnnotationPageRecord[]> {
+  async listAllAnnotations(includeCleared = false): Promise<AnnotationPageRecord[]> {
     const out: AnnotationPageRecord[] = [];
     for (const rec of this.annotations.values()) {
-      if (rec.strokes.length > 0) {
+      if (includeCleared || rec.strokes.length > 0) {
         out.push({
           ...rec,
           strokes: rec.strokes.map((s) => ({ ...s, points: s.points.map((p) => [...p] as [number, number, number]) })),
@@ -276,18 +273,8 @@ export class IndexedDbAssetStore implements CrystalAssetStore {
     const key = annotationPageKey(viewId, page);
     const tx = db.transaction('annotations', 'readwrite');
     const store = tx.objectStore('annotations');
-    if (strokes.length === 0) {
-      store.delete(key);
-    } else {
-      const record: AnnotationPageRecord = {
-        key,
-        viewId,
-        page,
-        strokes,
-        updatedAt: Date.now(),
-      };
-      store.put(record);
-    }
+    // 保留空页作为同步删除标记。
+    store.put({ key, viewId, page, strokes, updatedAt: Date.now() } satisfies AnnotationPageRecord);
     await transactionDone(tx);
   }
 
@@ -302,12 +289,12 @@ export class IndexedDbAssetStore implements CrystalAssetStore {
       .sort((a, b) => a - b);
   }
 
-  async listAllAnnotations(): Promise<AnnotationPageRecord[]> {
+  async listAllAnnotations(includeCleared = false): Promise<AnnotationPageRecord[]> {
     const db = await this.getDb();
     const tx = db.transaction('annotations', 'readonly');
     const all = (await requestToPromise(tx.objectStore('annotations').getAll())) as AnnotationPageRecord[];
     await transactionDone(tx);
-    return all.filter((rec) => Array.isArray(rec.strokes) && rec.strokes.length > 0);
+    return all.filter((rec) => Array.isArray(rec.strokes) && (includeCleared || rec.strokes.length > 0));
   }
 
   async deleteViewAnnotations(viewId: string): Promise<void> {

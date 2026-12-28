@@ -4,6 +4,14 @@ All notable changes to **Lumir** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Preserve edits made during cloud sync and merge independent pin and library changes on the same card.
+- Reject unrecognized backups and damaged remote manifests before replacing data.
+- Track ink changes per page, sync explicit erasures, and ask which version to keep when edits conflict.
+- Share the welcome note across devices and skip full database comparisons on navigation-only changes.
+
 ## [2.1.0] - 2026-12-17
 
 ### Added

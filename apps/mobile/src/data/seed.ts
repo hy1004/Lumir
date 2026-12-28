@@ -19,6 +19,7 @@
  * 换主题时保留这些 id 但内容全部重写。
  */
 
+import { welcomePayload } from '@lumir/core/data/starter';
 import { addDays, parseTimestamp, toDateKey, toTimestamp } from '@lumir/core/lib/date';
 import { ORDER_START, ORDER_STEP, orderFromNumber } from '@lumir/core/domain/order';
 import { listTableBlocks, richTextFromBlocks, richTextFromMarkdown } from '@lumir/core/domain/richdoc';
@@ -1261,16 +1262,6 @@ export function buildStarterDb(now: Date = new Date()): CrystalDb {
     },
   ];
 
-  const welcomeMarkdown = [
-    '# 欢迎使用 Lumir',
-    '',
-    '所有内容只保存在本机，打开就能写。',
-    '',
-    '- 在上方输入框直接记下想法，按 `⌘/Ctrl + Enter` 存入，或点 **展开** 进入完整编辑器',
-    '- 点任意卡片在右侧展开阅读与编辑；按 `⌘K` 搜索全部内容，按 `⌘J` 唤起 Lumir AI',
-    '- 点左上角或按 `⌘\\` 展开侧边栏，随时新建主库、白板、导图与看板',
-  ].join('\n');
-
   const inboxMarkdown = [
     '# 试试整理这条碎片',
     '',
@@ -1293,7 +1284,7 @@ export function buildStarterDb(now: Date = new Date()): CrystalDb {
       pinnedAt: welcomeCreatedAt,
       createdAt: welcomeCreatedAt,
       updatedAt: welcomeCreatedAt,
-      payload: richTextFromMarkdown(welcomeMarkdown),
+      payload: welcomePayload(),
     },
     {
       id: 'crd_starter_inbox',

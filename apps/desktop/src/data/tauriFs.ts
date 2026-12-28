@@ -40,7 +40,7 @@ export interface ExternalDbChange {
   sizeBytes: number;
 }
 
-export type WebDavConflictResolution = 'force_push' | 'force_pull';
+export type WebDavConflictResolution = 'force_push' | 'force_pull' | 'ink_local' | 'ink_remote';
 
 export type SyncProvider = 'webdav' | 's3';
 
@@ -136,7 +136,7 @@ export function remoteSyncProviderLabel(cfg: Partial<WebDavConfig> | null | unde
 }
 
 export interface WebDavSyncResult {
-  status: 'pushed' | 'pulled' | 'up_to_date' | 'conflict' | 'needs_merge';
+  status: 'pushed' | 'pulled' | 'up_to_date' | 'conflict' | 'ink_conflict' | 'needs_merge';
   message: string;
   pulledDb: boolean;
   uploadedFiles: number;
@@ -317,8 +317,12 @@ export async function testWebDavConnection(config: WebDavConfig): Promise<string
   return tauriInvoke<string>('webdav_test_connection', { config });
 }
 
-export async function syncWebDavNow(resolution?: WebDavConflictResolution): Promise<WebDavSyncResult> {
-  return tauriInvoke<WebDavSyncResult>('webdav_sync_now', { resolution: resolution ?? null });
+export async function syncWebDavNow(resolution?: WebDavConflictResolution, merged = false): Promise<WebDavSyncResult> {
+  const inkResolution = resolution === 'ink_local' || resolution === 'ink_remote' ? resolution : null;
+  return tauriInvoke<WebDavSyncResult>('webdav_sync_now', {
+    resolution: merged ? 'merge_push' : inkResolution ? null : resolution ?? null,
+    inkResolution,
+  });
 }
 
 // ---------------------------------------------------------------------------

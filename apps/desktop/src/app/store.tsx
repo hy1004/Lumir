@@ -50,6 +50,7 @@ import {
   remoteSyncProviderLabel,
   type SyncProvider,
   type WebDavConfig,
+  type WebDavConflictResolution,
 } from '@/data/tauriFs';
 import { getAssetStore, setAssetStore, IndexedDbAssetStore } from '@lumir/core/data/assets';
 import { exportLumirArchive, parseLumirBackupBytes } from '@lumir/core/lib/lumirArchive';
@@ -63,8 +64,8 @@ import {
   type BoardOrganizeMode,
   type BoardOrganizeSummary,
 } from '@lumir/core/domain/boardAutoOrganize';
-import { DEFAULT_AI_PREFS, normalizeDb, repairFutureCaptures, sanitizeAiPrefsForExport } from '@lumir/core/domain/migrate';
-import { hasSyncRelevantChanges, mergeCrystalDb } from '@lumir/core/domain/syncMerge';
+import { DEFAULT_AI_PREFS, normalizeDb, repairFutureCaptures, sanitizeAiPrefsForExport, validateSnapshot } from '@lumir/core/domain/migrate';
+import { hasSyncRelevantChanges, mergeCrystalDb, rebaseSyncResult } from '@lumir/core/domain/syncMerge';
 import { getCoreModule, isModuleEnabled, toggleModuleInPrefs, type CoreModuleId } from '@lumir/core/domain/modules';
 import { defaultStateForFormula } from '@lumir/core/domain/customCardTemplates';
 import { writeClipboard } from '@lumir/core/lib/clipboard';
@@ -505,6 +506,7 @@ export interface UiState {
   vaultPath: string | null;
   /** 远程同步状态（WebDAV / S3 对象存储） */
   webdavSyncStatus: WebDavSyncStatus;
+  webdavInkConflict?: boolean;
   webdavSyncMessage: string | null;
   webdavLastSyncedAt: number | null;
   remoteSyncProvider: SyncProvider;
@@ -1309,7 +1311,7 @@ export interface AppActions {
   switchToVault(path: string, mode: 'migrate' | 'open'): Promise<boolean>;
   disconnectVault(): Promise<boolean>;
   syncWebDav(
-    resolution?: 'force_push' | 'force_pull',
+    resolution?: WebDavConflictResolution,
     options?: { silent?: boolean },
   ): Promise<boolean>;
   // P0-2 顺序阅读 / 成文模式
@@ -1487,7 +1489,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // 落盘
   // -------------------------------------------------------------------------
   const persist = useCallback(
-    async (db: CrystalDb) => {
+    async (db: CrystalDb, requireSuccess = false) => {
       const repo = repoRef.current;
       if (!repo) return;
       // 装载完成前不写盘：此时 latestRef 里还是 emptyDb，flush 会把磁盘清空
@@ -1501,6 +1503,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const message = error instanceof Error ? error.message : String(error);
         dispatch({ type: 'saving', saving: 'error', error: message });
         errorToast(`本地写入失败：${message}。数据仍在内存中，请先导出备份。`);
+        if (requireSuccess) throw error;
       }
     },
     [errorToast],
@@ -7370,6 +7373,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       }
       let db: CrystalDb;
       try {
+        validateSnapshot(raw);
         db = normalizeDb(raw);
       } catch (error) {
         errorToast(`备份解析失败：${error instanceof Error ? error.message : String(error)}`);
@@ -7626,7 +7630,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
 
   const syncWebDav = useCallback(
     async (
-      resolution?: 'force_push' | 'force_pull',
+      resolution?: WebDavConflictResolution,
       options?: { silent?: boolean },
     ): Promise<boolean> => {
       const silent = options?.silent === true;
@@ -7645,6 +7649,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       lastWebDavAttemptAtRef.current = Date.now();
       patchUi({
         webdavSyncStatus: 'syncing',
+        webdavInkConflict: false,
         webdavSyncMessage:
           resolution === 'force_push'
             ? `正在以本机版本强制推送至 ${providerLabel}…`
@@ -7654,17 +7659,20 @@ function formatQuickCaptureMarkdown(raw: string): string {
       });
       try {
         // 同步前先确保内存中的未防抖变更与待同步镜像落盘
-        if (repoRef.current && lastSavedRef.current !== latestRef.current.db) {
-          await persist(latestRef.current.db);
-        }
-        await repoRef.current?.flush?.();
+        const syncStart = latestRef.current.db;
+        const syncRepo = repoRef.current;
+        if (!syncRepo) throw new Error('本地库未就绪');
+        if (lastSavedRef.current !== syncStart) await persist(syncStart, true);
+        await syncRepo.flush?.();
         const {
           readVaultBackup,
           readVaultSyncBase,
           syncWebDavNow,
           TauriFsRepository,
         } = await import('@/data/tauriFs');
+        if (syncRepo !== repoRef.current) throw new Error('同步期间切换了本地库，请重新同步');
         const result = await syncWebDavNow(resolution);
+        if (syncRepo !== repoRef.current) throw new Error('同步期间切换了本地库，请重新同步');
 
         if (result.status === 'needs_merge' && result.conflictBackupFile) {
           try {
@@ -7672,7 +7680,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
               readVaultBackup(result.conflictBackupFile),
               readVaultSyncBase(),
             ]);
-            const remoteDb = repairFutureCaptures(normalizeDb(JSON.parse(remoteRaw)));
+            const remoteSnapshot: unknown = JSON.parse(remoteRaw);
+            validateSnapshot(remoteSnapshot);
+            const remoteDb = repairFutureCaptures(normalizeDb(remoteSnapshot));
             const baseDb = baseRaw ? normalizeDb(JSON.parse(baseRaw)) : null;
             const localDb = latestRef.current.db;
             const mergeResult = mergeCrystalDb(baseDb, localDb, remoteDb);
@@ -7681,24 +7691,25 @@ function formatQuickCaptureMarkdown(raw: string): string {
               throw new Error(`合并结果校验未通过：${violations[0]}`);
             }
 
-            if (repoRef.current) {
-              await persist(mergeResult.merged);
-              await repoRef.current.flush?.();
-              lastSavedRef.current = mergeResult.merged;
-              lastSyncedContentDbRef.current = mergeResult.merged;
-              if (repoRef.current instanceof TauriFsRepository) {
-                void repoRef.current.syncMirrorsForDb(mergeResult.merged);
-              }
-              dispatch({
-                type: 'hydrate',
-                db: mergeResult.merged,
-                fallbackReason: null,
-                storageKind: repoRef.current.kind,
-                vaultPath: latestRef.current.ui.vaultPath,
-              });
+            if (syncRepo !== repoRef.current) throw new Error('同步期间切换了本地库');
+            latestRef.current = { ...latestRef.current, db: mergeResult.merged };
+            dispatch({
+              type: 'hydrate',
+              db: mergeResult.merged,
+              fallbackReason: null,
+              storageKind: syncRepo.kind,
+              vaultPath: latestRef.current.ui.vaultPath,
+            });
+            await persist(mergeResult.merged, true);
+            await syncRepo.flush?.();
+            if (syncRepo !== repoRef.current) throw new Error('同步期间切换了本地库');
+            const pushResult = await syncWebDavNow(resolution, true);
+            if (pushResult.status === 'ink_conflict') {
+              patchUi({ webdavSyncStatus: 'conflict', webdavInkConflict: true, webdavSyncMessage: pushResult.message });
+              errorToast(pushResult.message);
+              return false;
             }
-
-            const pushResult = await syncWebDavNow('force_push');
+            lastSyncedContentDbRef.current = mergeResult.merged;
             const summaryMsg = mergeResult.hasConflictCopies
               ? `已自动合并多端修改（为 ${mergeResult.stats.conflictCopiesCreated} 张冲突卡片保留了副本）`
               : '已自动合并多端修改并同步至云端';
@@ -7721,8 +7732,9 @@ function formatQuickCaptureMarkdown(raw: string): string {
           }
         }
 
-        if (result.status === 'conflict') {
+        if (result.status === 'conflict' || result.status === 'ink_conflict') {
           patchUi({
+            webdavInkConflict: result.status === 'ink_conflict',
             webdavSyncStatus: 'conflict',
             webdavSyncMessage: result.message,
             webdavLastSyncedAt: result.syncedAt,
@@ -7732,24 +7744,30 @@ function formatQuickCaptureMarkdown(raw: string): string {
         }
 
         if (result.pulledDb && repoRef.current) {
-          const reloaded = await repoRef.current.loadAll();
-          if (reloaded) {
-            const nextDb = repairFutureCaptures(normalizeDb(reloaded));
-            lastSavedRef.current = nextDb;
-            lastSyncedContentDbRef.current = nextDb;
-            if (repoRef.current instanceof TauriFsRepository) {
-              void repoRef.current.syncMirrorsForDb(nextDb);
-            }
-            dispatch({
-              type: 'hydrate',
-              db: nextDb,
-              fallbackReason: null,
-              storageKind: repoRef.current.kind,
-              vaultPath: latestRef.current.ui.vaultPath,
-            });
+          // 磁盘可能已被后续自动保存更新。读取本轮已确认的远端基准，再重放新编辑。
+          const raw = await readVaultSyncBase();
+          if (!raw || syncRepo !== repoRef.current) throw new Error('无法读取本轮同步快照');
+          const remoteSnapshot: unknown = JSON.parse(raw);
+          validateSnapshot(remoteSnapshot);
+          const remote = repairFutureCaptures(normalizeDb(remoteSnapshot));
+          const synced = { ...remote, prefs: { ...remote.prefs, ai: latestRef.current.db.prefs.ai } };
+          const nextDb = rebaseSyncResult(syncStart, latestRef.current.db, synced);
+          latestRef.current = { ...latestRef.current, db: nextDb };
+          dispatch({
+            type: 'hydrate',
+            db: nextDb,
+            fallbackReason: null,
+            storageKind: repoRef.current.kind,
+            vaultPath: latestRef.current.ui.vaultPath,
+          });
+          if (nextDb !== synced) await persist(nextDb, true);
+          else lastSavedRef.current = synced;
+          lastSyncedContentDbRef.current = synced;
+          if (repoRef.current instanceof TauriFsRepository) {
+            void repoRef.current.syncMirrorsForDb(latestRef.current.db);
           }
         } else {
-          lastSyncedContentDbRef.current = latestRef.current.db;
+          lastSyncedContentDbRef.current = syncStart;
         }
 
         patchUi({
@@ -7912,6 +7930,8 @@ function formatQuickCaptureMarkdown(raw: string): string {
     if (!state.ui.hydrated || state.ui.storageKind !== 'tauri-fs' || !isTauriRuntime()) return;
     const cfg = webDavConfigRef.current;
     if (!cfg?.enabled || !isRemoteSyncConfigured(cfg) || !cfg.syncOnEdit) return;
+    if (state.ui.webdavSyncStatus === 'syncing' || state.ui.webdavSyncStatus === 'conflict' ||
+        state.ui.webdavSyncStatus === 'error') return;
     if (!hasSyncRelevantChanges(lastSyncedContentDbRef.current, state.db)) return;
     const delayMs = Math.max(5, Math.min(300, cfg.editDebounceSeconds || 20)) * 1000;
     const timer = window.setTimeout(() => {
@@ -7927,7 +7947,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [state.db, state.ui.hydrated, state.ui.storageKind, webDavConfigRev, syncWebDav]);
+  }, [state.db, state.ui.hydrated, state.ui.storageKind, state.ui.webdavSyncStatus, webDavConfigRev, syncWebDav]);
 
   // 本地透明 Vault 外部变更热重载（兼容 OneDrive / iCloud / 坚果云同步盘 / Syncthing）
   useEffect(() => {

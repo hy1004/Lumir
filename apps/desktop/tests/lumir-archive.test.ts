@@ -125,3 +125,14 @@ describe('Desktop lossless .lumir archive codec (compatible with Mobile & Vault)
     expect(checkInvariants(normalizeDb(parsedJson.rawDb))).toEqual([]);
   });
 });
+
+
+it('rejects damaged or future snapshots before migration while accepting empty and legacy libraries', async () => {
+  const parse = (db: unknown) => parseLumirBackupBytes(utf8Encode(JSON.stringify(db)));
+  await expect(parse({ schemaVersion: 5 })).rejects.toThrow();
+  await expect(parse({ ...buildSeedDb(), schemaVersion: 6 })).rejects.toThrow();
+  await expect(parse({ ...buildSeedDb(), cards: [null] })).rejects.toThrow();
+  await expect(parse({ schemaVersion: 3, cards: [], maps: [] })).resolves.toMatchObject({ kind: 'json' });
+  await expect(parse({ schemaVersion: 5, cards: [], libraries: [], views: [], viewItems: [] }))
+    .resolves.toMatchObject({ kind: 'json' });
+});

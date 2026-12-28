@@ -20,7 +20,7 @@
  */
 
 import type { AssetKind, AssetRecord, CrystalAssetStore } from '../data/assets';
-import { sanitizeAiPrefsForExport } from '../domain/migrate';
+import { sanitizeAiPrefsForExport, validateSnapshot } from '../domain/migrate';
 import type { CrystalDb, InkStroke } from '../domain/types';
 
 export const LUMIR_ARCHIVE_FORMAT_VERSION = 1;
@@ -733,6 +733,8 @@ export async function parseLumirBackupBytes(
       throw new Error('归档包中的 db.json 格式损坏');
     }
 
+    validateSnapshot(rawDb);
+
     const assetsPrefix = `${basePrefix}assets/`;
     const annotsPrefix = `${basePrefix}annotations/`;
 
@@ -839,19 +841,7 @@ export async function parseLumirBackupBytes(
       ? (parsed as Record<string, unknown>)
       : null;
   const rawDb = record && 'data' in record ? record.data : parsed;
-  if (!rawDb || typeof rawDb !== 'object' || Array.isArray(rawDb)) {
-    throw new Error('备份内容为空或格式不对');
-  }
-  const dbObj = rawDb as Record<string, unknown>;
-  const looksLikeLumirDb =
-    'cards' in dbObj ||
-    'libraries' in dbObj ||
-    'views' in dbObj ||
-    'maps' in dbObj ||
-    'schemaVersion' in dbObj;
-  if (!looksLikeLumirDb) {
-    throw new Error('该 JSON 文件不是有效的 Lumir 知识库备份');
-  }
+  validateSnapshot(rawDb);
   const annotations = record && 'annotations' in record ? extractJsonAnnotations(record.annotations) : [];
   return {
     kind: 'json',

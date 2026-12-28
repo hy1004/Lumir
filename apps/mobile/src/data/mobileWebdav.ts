@@ -67,7 +67,7 @@ import {
   type LumirAssetMetaJson,
 } from '@lumir/core/lib/lumirArchive';
 import { checkInvariants } from '@lumir/core/domain/invariants';
-import { normalizeDb } from '@lumir/core/domain/migrate';
+import { normalizeDb, validateSnapshot } from '@lumir/core/domain/migrate';
 import {
   hasSyncRelevantChanges,
   mergeCrystalDb,
@@ -100,7 +100,7 @@ export const SIDECAR_CONCURRENCY = 4;
 // 公共类型（与桌面端 tauriFs.ts 保持完全一致）
 // ---------------------------------------------------------------------------
 
-export type WebDavConflictResolution = 'force_push' | 'force_pull';
+export type WebDavConflictResolution = 'force_push' | 'force_pull' | 'ink_local' | 'ink_remote';
 export type SyncProvider = 'webdav' | 's3';
 
 export interface WebDavConfig {
@@ -152,6 +152,8 @@ export interface SyncManifest {
 }
 
 export interface LocalSyncState {
+  /** 此设备最后同步的每页摘要，独立于 db.json 的同步方向。 */
+  annotationHashes?: Record<string, string>;
   lastSyncedAt: number;
   lastSyncedDbSha256: string | null;
   /** 手机端拉取并合并本机偏好后计算出的规范序列化哈希，避免拉取后下一次误判本地已改 */
@@ -159,7 +161,7 @@ export interface LocalSyncState {
 }
 
 export interface MobileWebDavSyncResult {
-  status: 'pushed' | 'pulled' | 'merged' | 'up_to_date' | 'conflict';
+  status: 'pushed' | 'pulled' | 'merged' | 'up_to_date' | 'conflict' | 'ink_conflict';
   message: string;
   pulledDb: boolean;
   pulledRawDb?: unknown;
@@ -361,6 +363,7 @@ export function loadLocalSyncState(): LocalSyncState {
     if (!raw) return { lastSyncedAt: 0, lastSyncedDbSha256: null, lastSyncedLocalSha256: null };
     const parsed = JSON.parse(raw) as Partial<LocalSyncState>;
     return {
+      annotationHashes: validHashMap(parsed.annotationHashes) ? parsed.annotationHashes : {},
       lastSyncedAt: typeof parsed.lastSyncedAt === 'number' ? parsed.lastSyncedAt : 0,
       lastSyncedDbSha256: typeof parsed.lastSyncedDbSha256 === 'string' ? parsed.lastSyncedDbSha256 : null,
       lastSyncedLocalSha256:
@@ -403,6 +406,7 @@ export async function recordSyncedStateAfterPull(
   const safeJson = serializeSyncSafeDb(hydratedDb);
   const localSha = await sha256Hex(utf8Encode(safeJson));
   saveLocalSyncState({
+    annotationHashes: loadLocalSyncState().annotationHashes,
     lastSyncedAt: syncedAt,
     lastSyncedDbSha256: remoteDbSha,
     lastSyncedLocalSha256: localSha,
@@ -561,6 +565,28 @@ export function joinWebDavUrl(base: string, segments: readonly string[]): string
   return url;
 }
 
+function validHashMap(value: unknown): value is Record<string, string> {
+  return !!value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.values(value).every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash));
+}
+
+function parseSyncManifest(bytes: Uint8Array): SyncManifest {
+  const invalid = new Error('远端同步清单损坏，已停止写入。请先恢复 sync-manifest.json');
+  let parsed: SyncManifest;
+  try {
+    parsed = JSON.parse(utf8Decode(bytes));
+  } catch {
+    throw invalid;
+  }
+  if (!parsed || !Number.isSafeInteger(parsed.updatedAt) ||
+      typeof parsed.dbSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(parsed.dbSha256) ||
+      (parsed.dbCompressed !== undefined && typeof parsed.dbCompressed !== 'boolean') ||
+      !validHashMap(parsed.assets) || !validHashMap(parsed.annotations)) {
+    throw invalid;
+  }
+  return parsed;
+}
+
 export interface FileSyncPlan {
   toUpload: string[];
   toDownload: string[];
@@ -594,6 +620,29 @@ export function planFileSync(
   }
 
   return { toUpload, toDownload };
+}
+
+function planAnnotations(
+  local: Record<string, string>,
+  remote: Record<string, string>,
+  base: Record<string, string>,
+  resolution?: WebDavConflictResolution,
+): FileSyncPlan | string {
+  const plan: FileSyncPlan = { toUpload: [], toDownload: [] };
+  for (const name of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+    if (!isSafeFlatFilename(name) || !parseAnnotationFileName(name)) continue;
+    const l = local[name];
+    const r = remote[name];
+    if (l === r) continue;
+    if (!l) plan.toDownload.push(name);
+    else if (!r) plan.toUpload.push(name);
+    else if (l === base[name]) plan.toDownload.push(name);
+    else if (r === base[name]) plan.toUpload.push(name);
+    else if (resolution === 'ink_remote' || resolution === 'force_pull') plan.toDownload.push(name);
+    else if (resolution === 'ink_local' || resolution === 'force_push') plan.toUpload.push(name);
+    else return `墨迹 ${name} 存在不同版本，已停止覆盖。请备份两端并选择保留版本`;
+  }
+  return plan;
 }
 
 export function basicAuthHeader(username: string, password: string): string {
@@ -920,19 +969,12 @@ export async function runMobileWebDavSync(
     let remoteManifest: SyncManifest | null = null;
     const rawManifestBytes = await backend.getBytes(['.lumir', 'sync-manifest.json']);
     if (rawManifestBytes) {
-      try {
-        const parsed = JSON.parse(utf8Decode(rawManifestBytes)) as Partial<SyncManifest>;
-        remoteManifest = {
-          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
-          dbSha256: typeof parsed.dbSha256 === 'string' ? parsed.dbSha256 : null,
-          dbCompressed: parsed.dbCompressed === true,
-          assets: parsed.assets && typeof parsed.assets === 'object' ? parsed.assets : {},
-          annotations:
-            parsed.annotations && typeof parsed.annotations === 'object' ? parsed.annotations : {},
-        };
-      } catch {
-        remoteManifest = null;
-      }
+      remoteManifest = parseSyncManifest(rawManifestBytes);
+    } else if (
+      (await backend.getBytes(['.lumir', 'db.json'])) ||
+      (await backend.getBytes(['.lumir', 'db.json.gz']))
+    ) {
+      throw new Error('远端已有知识库但缺少同步清单，已停止写入。请先恢复 sync-manifest.json');
     }
 
     // 2. 扫描本地主库与旁路资产/墨迹哈希
@@ -970,7 +1012,9 @@ export async function runMobileWebDavSync(
 
     const localAnnotHashes: Record<string, string> = {};
     const localAnnotBytes = new Map<string, Uint8Array>();
-    const allAnnotations = await collectAllAnnotations(options.currentDb, options.assetStore);
+    const allAnnotations = options.assetStore.listAllAnnotations
+      ? await options.assetStore.listAllAnnotations(true)
+      : await collectAllAnnotations(options.currentDb, options.assetStore);
     for (const entry of allAnnotations) {
       let safeVid: string;
       try {
@@ -991,7 +1035,8 @@ export async function runMobileWebDavSync(
     const baselineLocalSha = localState.lastSyncedLocalSha256 ?? localState.lastSyncedDbSha256;
     let localChanged = localDbSha !== baselineLocalSha;
     const remoteChanged = remoteDbSha !== null && remoteDbSha !== localState.lastSyncedDbSha256;
-    const forceMode = options.resolution;
+    const forceMode = options.resolution === 'force_pull' || options.resolution === 'force_push'
+      ? options.resolution : undefined;
 
     let cachedBaseRaw: string | null | undefined = undefined;
     const getBaseDbIfAvailable = async (): Promise<{ raw: string | null; db: CrystalDb | null }> => {
@@ -1063,6 +1108,7 @@ export async function runMobileWebDavSync(
         } catch {
           throw new Error('云端 db.json 格式损坏，已中止拉取以保护本地数据');
         }
+        validateSnapshot(parsedRemote);
         const normalizedCandidate = normalizeDb(parsedRemote);
         const invErrors = checkInvariants(normalizedCandidate);
         if (invErrors.length > 0) {
@@ -1081,7 +1127,7 @@ export async function runMobileWebDavSync(
           forceMode === 'force_pull'
             ? '已采用云端版本覆盖本机（原本机快照已保存在本机备份列表）'
             : `已从 ${providerLabel} 拉取最新知识库`;
-      } else if (forceMode === 'force_pull') {
+      } else {
         throw new Error('云端尚未找到 db.json，无法采用云端版本覆盖本机');
       }
     } else if (shouldPush) {
@@ -1116,6 +1162,7 @@ export async function runMobileWebDavSync(
       if (cfg.autoMerge && parsedRemote !== undefined) {
         try {
           const { db: baseDb } = await getBaseDbIfAvailable();
+          validateSnapshot(parsedRemote);
           const remoteDb = normalizeDb(parsedRemote);
           const mergeRes = mergeCrystalDb(baseDb, options.currentDb, remoteDb);
           const violations = checkInvariants(mergeRes.merged);
@@ -1188,6 +1235,13 @@ export async function runMobileWebDavSync(
       if (isSafeFlatFilename(k) && typeof v === 'string') remoteAnnots[k] = v;
     }
 
+    const annotPlan = planAnnotations(localAnnotHashes, remoteAnnots, localState.annotationHashes ?? {}, options.resolution);
+    if (typeof annotPlan === 'string') {
+      return {
+        status: 'ink_conflict', message: annotPlan, pulledDb: false, remoteDbSha, provider: cfg.provider,
+        uploadedFiles: 0, downloadedFiles: 0, syncedAt: localState.lastSyncedAt,
+      };
+    }
     const assetPlan = planFileSync(localAssetHashes, remoteAssets, sidecarPreferRemote);
     const mergedAssets: Record<string, string> = { ...remoteAssets };
 
@@ -1268,7 +1322,6 @@ export async function runMobileWebDavSync(
       await options.assetStore.putAsset(record);
     }
 
-    const annotPlan = planFileSync(localAnnotHashes, remoteAnnots, sidecarPreferRemote);
     const mergedAnnots: Record<string, string> = { ...remoteAnnots };
 
     await runWithConcurrency(annotPlan.toUpload, sidecarConcurrency, async (name) => {
@@ -1285,7 +1338,7 @@ export async function runMobileWebDavSync(
       const expectedHash = remoteAnnots[name];
       if (!expectedHash) return;
       const bytes = await backend.getBytes(['.lumir', 'annotations', name]);
-      if (!bytes) return;
+      if (!bytes) throw new Error(`远端缺少墨迹 ${name}，已停止同步`);
       const actualHash = await sha256Hex(bytes);
       if (actualHash !== expectedHash) {
         throw new Error(`远端墨迹 ${name} 完整性校验失败，已中止同步`);
@@ -1294,13 +1347,8 @@ export async function runMobileWebDavSync(
       if (parsedName) {
         try {
           const strokes = JSON.parse(utf8Decode(bytes)) as unknown;
-          if (Array.isArray(strokes)) {
-            downloadedAnnots.push({
-              viewId: parsedName.viewId,
-              page: parsedName.page,
-              strokes: strokes as InkStroke[],
-            });
-          }
+          if (!Array.isArray(strokes)) throw new Error();
+          downloadedAnnots.push({ ...parsedName, strokes: strokes as InkStroke[] });
         } catch {
           throw new Error(`远端墨迹 ${name} 格式损坏，已中止同步`);
         }
@@ -1309,6 +1357,12 @@ export async function runMobileWebDavSync(
       downloadedFiles += 1;
     });
     for (const item of downloadedAnnots) {
+      const name = `${item.viewId}__${item.page}.json`;
+      const previous = localAnnotBytes.get(name);
+      const current = await options.assetStore.getPageStrokes(item.viewId, item.page);
+      if (JSON.stringify(current) !== (previous ? utf8Decode(previous) : '[]')) {
+        throw new Error('下载期间本机墨迹有修改，已保留本机版本，请重新同步');
+      }
       await options.assetStore.putPageStrokes(item.viewId, item.page, item.strokes);
     }
 
@@ -1345,16 +1399,21 @@ export async function runMobileWebDavSync(
 
     if (!pulledDb) {
       persistSyncState({
+        annotationHashes: mergedAnnots,
         lastSyncedAt: syncedAt,
         lastSyncedDbSha256: finalRemoteDbSha,
         lastSyncedLocalSha256: localDbSha,
       });
     } else if (status === 'merged') {
       persistSyncState({
+        annotationHashes: mergedAnnots,
         lastSyncedAt: syncedAt,
         lastSyncedDbSha256: finalRemoteDbSha,
         lastSyncedLocalSha256: finalRemoteDbSha,
       });
+    } else {
+      // 主库落盘后由 recordSyncedStateAfterPull 确认，墨迹此时已经写入。
+      persistSyncState({ ...localState, annotationHashes: mergedAnnots });
     }
 
     return {

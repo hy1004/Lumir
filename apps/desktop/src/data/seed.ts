@@ -19,6 +19,7 @@
  * 换主题时保留这些 id 但内容全部重写。
  */
 
+import { welcomePayload } from '@lumir/core/data/starter';
 import { addDays, parseTimestamp, toDateKey, toTimestamp } from '@lumir/core/lib/date';
 import { ORDER_START, ORDER_STEP, orderFromNumber } from '@lumir/core/domain/order';
 import { listTableBlocks, richTextFromBlocks, richTextFromMarkdown } from '@lumir/core/domain/richdoc';
@@ -1304,33 +1305,6 @@ export function buildStarterDb(now: Date = new Date()): CrystalDb {
     },
   ];
 
-  const tutorialMarkdown = [
-    '# 新手教程：快速上手 Lumir',
-    '',
-    '欢迎来到你的本地知识库！所有内容仅保存在本机，断网也能自由写作与整理。',
-    '',
-    '## 1. 快速记录',
-    '',
-    '- 按 `Ctrl/⌘ + N` 呼出随手记，或在起始页直接输入想法，按 `Ctrl/⌘ + Enter` 即可保存',
-    '- 点 **展开写长文** 可直接进入完整文档编辑器',
-    '',
-    '## 2. 富文本写作与排版',
-    '',
-    '- 在正文输入 `# `、`## `、`### ` 创建多级标题，输入 `/` 唤出块命令菜单，输入 `[[` 建立双链引用',
-    '- 支持 Markdown 表格、代码块、待办清单、LaTeX 数学公式（`$...$` / `$$...$$`）与 `#标签`',
-    '- 打开 **偏好设置 → 通用与外观 → 标题样式**，可一键开启标题居中、调节标题字号与彩色标题',
-    '',
-    '## 3. 多维整理与空间视图',
-    '',
-    '- 左侧栏可新建主库与子文件夹，并在主库内创建 **白板**、**思维导图**、**看板** 与 **PDF 批注** 视图',
-    '- 同一张卡片可挂载到多个视图中复用，修改一处全局同步',
-    '',
-    '## 4. 搜索、AI 助手与备份',
-    '',
-    '- 按 `Ctrl/⌘ + K` 全局搜索卡片与命令；按 `Ctrl/⌘ + J` 唤起 **Lumir AI** 伴随对话',
-    '- 在 **偏好设置 → 本地存储与备份** 中随时导出 `.lumir` 完整归档或配置本地 Vault 同步',
-  ].join('\n');
-
   const welcomeCapturedDate = toTimestamp(new Date(welcomeMs));
   const welcomeCreatedAt = parseTimestamp(welcomeCapturedDate).getTime();
 
@@ -1345,7 +1319,7 @@ export function buildStarterDb(now: Date = new Date()): CrystalDb {
       pinnedAt: welcomeCreatedAt,
       createdAt: welcomeCreatedAt,
       updatedAt: welcomeCreatedAt,
-      payload: richTextFromMarkdown(tutorialMarkdown),
+      payload: welcomePayload(),
     },
   ];
 

@@ -1,5 +1,5 @@
 use crate::vault::{
-    atomic_write, now_millis, record_app_db_snapshot, require_vault_root, sha256_hex,
+    atomic_write, lock_vault_io, now_millis, record_app_db_snapshot, require_vault_root, sha256_hex,
     write_sync_base_for_root, AssetMeta,
 };
 use flate2::read::GzDecoder;
@@ -324,12 +324,14 @@ struct SyncManifest {
 struct LocalSyncState {
     last_synced_at: u64,
     last_synced_db_sha256: Option<String>,
+    #[serde(default)]
+    annotation_hashes: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavSyncResult {
-    /// "pushed" | "pulled" | "up_to_date" | "conflict" | "needs_merge"
+    /// "pushed" | "pulled" | "up_to_date" | "conflict" | "ink_conflict" | "needs_merge"
     pub status: String,
     pub message: String,
     pub pulled_db: bool,
@@ -631,17 +633,17 @@ async fn fetch_remote_db(
 async fn push_remote_db(
     client: &Client,
     backend: &RemoteBackend,
-    bytes: Vec<u8>,
+    bytes: &[u8],
 ) -> Result<bool, String> {
     if bytes.len() >= GZIP_DB_THRESHOLD_BYTES {
-        let compressed = gzip_compress(&bytes)?;
+        let compressed = gzip_compress(bytes)?;
         backend
             .put_bytes(client, &[".lumir", "db.json.gz"], compressed, "application/gzip")
             .await?;
         Ok(true)
     } else {
         backend
-            .put_bytes(client, &[".lumir", "db.json"], bytes, "application/json")
+            .put_bytes(client, &[".lumir", "db.json"], bytes.to_vec(), "application/json")
             .await?;
         Ok(false)
     }
@@ -718,6 +720,69 @@ fn plan_file_sync(
     }
 }
 
+fn parse_sync_manifest(bytes: &[u8]) -> Result<SyncManifest, String> {
+    let invalid = "远端同步清单损坏，已停止写入。请先恢复 sync-manifest.json";
+    let manifest: SyncManifest = serde_json::from_slice(bytes).map_err(|_| invalid.to_string())?;
+    let valid_hash = |hash: &String| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit());
+    if !manifest.db_sha256.as_ref().is_some_and(valid_hash)
+        || !manifest.assets.values().all(valid_hash)
+        || !manifest.annotations.values().all(valid_hash)
+    {
+        return Err(invalid.to_string());
+    }
+    Ok(manifest)
+}
+
+fn validate_remote_snapshot(bytes: &[u8]) -> Result<(), String> {
+    let invalid = "云端知识库格式损坏或版本不受支持，已中止同步";
+    let db: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid.to_string())?;
+    let version = match db.get("schemaVersion") {
+        Some(v) => v.as_u64().filter(|v| (1..=5).contains(v)).ok_or(invalid)?,
+        None => 0,
+    };
+    let modern = version >= 4 || ["libraries", "views", "viewItems"].iter().any(|key| db.get(key).is_some());
+    let required: &[&str] = if modern { &["cards", "libraries", "views", "viewItems"] } else { &["cards", "maps"] };
+    for key in required.iter().chain(["bindings", "hubs", "refs"].iter()) {
+        if db.get(key).is_none() && !required.contains(key) {
+            continue;
+        }
+        if !db[key].as_array().is_some_and(|rows| rows.iter().all(|row| row.is_object())) {
+            return Err(invalid.to_string());
+        }
+    }
+    Ok(())
+}
+
+// 主库和手写墨迹的修改方向相互独立。缺少共同基准时不猜测哪个版本更新。
+fn plan_annotations(
+    local: &BTreeMap<String, String>,
+    remote: &BTreeMap<String, String>,
+    base: &BTreeMap<String, String>,
+    mode: Option<&str>,
+) -> Result<FileSyncPlan, String> {
+    let mut plan = FileSyncPlan { to_upload: Vec::new(), to_download: Vec::new() };
+    for (name, hash) in local {
+        if !is_safe_flat_filename(name) {
+            continue;
+        }
+        match remote.get(name) {
+            None => plan.to_upload.push(name.clone()),
+            Some(r) if hash == r => {}
+            Some(_) if base.get(name) == Some(hash) => plan.to_download.push(name.clone()),
+            Some(r) if base.get(name) == Some(r) => plan.to_upload.push(name.clone()),
+            Some(_) if matches!(mode, Some("ink_remote" | "force_pull")) => plan.to_download.push(name.clone()),
+            Some(_) if matches!(mode, Some("ink_local" | "force_push")) => plan.to_upload.push(name.clone()),
+            _ => return Err(format!("墨迹 {} 存在不同版本，已停止覆盖。请备份两端并选择保留版本", name)),
+        }
+    }
+    for name in remote.keys() {
+        if is_safe_flat_filename(name) && !local.contains_key(name) {
+            plan.to_download.push(name.clone());
+        }
+    }
+    Ok(plan)
+}
+
 fn scan_dir_hashes(dir: &Path) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -787,6 +852,7 @@ pub async fn webdav_test_connection(config: WebDavConfig) -> Result<String, Stri
 pub async fn webdav_sync_now(
     app: AppHandle,
     resolution: Option<String>,
+    ink_resolution: Option<String>,
 ) -> Result<WebDavSyncResult, String> {
     let _sync_guard = SyncLockGuard::try_acquire()?;
     let cfg = load_webdav_config(&app);
@@ -807,8 +873,15 @@ pub async fn webdav_sync_now(
         .get_bytes(&client, &[".lumir", "sync-manifest.json"])
         .await?
     {
-        Some(bytes) => serde_json::from_slice(&bytes).ok(),
-        None => None,
+        Some(bytes) => Some(parse_sync_manifest(&bytes)?),
+        None => {
+            for name in ["db.json", "db.json.gz"] {
+                if backend.get_bytes(&client, &[".lumir", name]).await?.is_some() {
+                    return Err("远端已有知识库但缺少同步清单，已停止写入。请先恢复 sync-manifest.json".into());
+                }
+            }
+            None
+        }
     };
 
     let (local_db_bytes, local_state, local_assets, local_annots) = {
@@ -825,6 +898,23 @@ pub async fn webdav_sync_now(
         .map_err(|e| format!("扫描本地同步状态异常: {}", e))?
     };
 
+    let remote_annots = remote_manifest.as_ref().map(|m| m.annotations.clone()).unwrap_or_default();
+    let annot_plan = match plan_annotations(
+        &local_annots, &remote_annots, &local_state.annotation_hashes,
+        ink_resolution.as_deref().or(resolution.as_deref()),
+    ) {
+        Ok(plan) => plan,
+        Err(message) => return Ok(WebDavSyncResult {
+            status: "ink_conflict".into(),
+            message,
+            pulled_db: false,
+            uploaded_files: 0,
+            downloaded_files: 0,
+            conflict_backup_path: None,
+            conflict_backup_file: None,
+            synced_at: local_state.last_synced_at,
+        }),
+    };
     let local_db_sha = local_db_bytes.as_deref().map(sha256_hex);
     let remote_db_sha = remote_manifest.as_ref().and_then(|m| m.db_sha256.clone());
     let mut remote_compressed_flag = remote_manifest.as_ref().map(|m| m.db_compressed).unwrap_or(false);
@@ -835,25 +925,29 @@ pub async fn webdav_sync_now(
         None | Some("") => None,
         Some("force_pull") => Some("force_pull"),
         Some("force_push") => Some("force_push"),
+        Some("merge_push") => Some("merge_push"),
         Some(other) => return Err(format!("不支持的同步冲突处理策略: {}", other)),
     };
 
     let mut uploaded_files = 0usize;
     let mut downloaded_files = 0usize;
     let mut pulled_db = false;
-    let mut pending_push_db: Option<Vec<u8>> = None;
+    let mut synced_bytes = local_db_bytes;
+    let mut push_db = false;
     let mut status = "up_to_date".to_string();
     let mut message = "本地与云端已保持一致".to_string();
     let mut conflict_backup_path: Option<String> = None;
     let conflict_backup_file: Option<String> = None;
 
     // 1. 决定主库 db.json 的同步方向（拉取时先校验 SHA-256 与合法 JSON，并留存 pre-pull 本地备份；推送先暂存等附件传完再落云端）
+    // 自动合并只确定主库的推送方向，不能当成用户强制覆盖批注的指令。
+    let push_requested = matches!(force_mode, Some("force_push" | "merge_push"));
     let should_pull = force_mode == Some("force_pull")
-        || (force_mode != Some("force_push")
+        || (!push_requested
             && local_db_sha != remote_db_sha
             && remote_db_sha.is_some()
             && (!local_changed || local_db_sha.is_none()));
-    let should_push = force_mode == Some("force_push")
+    let should_push = push_requested
         || (local_db_sha != remote_db_sha && local_db_sha.is_some() && !remote_changed);
 
     if local_db_sha == remote_db_sha && force_mode.is_none() {
@@ -866,17 +960,8 @@ pub async fn webdav_sync_now(
                     return Err("云端 db.json 完整性校验失败（SHA-256 不一致），已中止拉取以保护本地数据".to_string());
                 }
             }
-            if serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
-                return Err("云端 db.json 格式损坏，已中止拉取以保护本地数据".to_string());
-            }
-            if let Some(ref old_local) = local_db_bytes {
-                let pre_pull = meta_dir
-                    .join("backups")
-                    .join(format!("db.pre-pull.{}.json", now_millis()));
-                let _ = atomic_write(&pre_pull, old_local);
-            }
-            atomic_write(&db_path, &bytes)?;
-            record_app_db_snapshot(&db_path, &bytes);
+            validate_remote_snapshot(&bytes)?;
+            synced_bytes = Some(bytes);
             pulled_db = true;
             downloaded_files += 1;
             status = "pulled".to_string();
@@ -885,12 +970,12 @@ pub async fn webdav_sync_now(
             } else {
                 format!("已从 {} 拉取最新知识库", provider_label)
             };
-        } else if force_mode == Some("force_pull") {
+        } else {
             return Err("云端尚未找到 db.json，无法采用云端版本覆盖本地".to_string());
         }
     } else if should_push {
-        if let Some(bytes) = local_db_bytes {
-            pending_push_db = Some(bytes);
+        if synced_bytes.is_some() {
+            push_db = true;
             status = "pushed".to_string();
             message = if force_mode == Some("force_push") {
                 "已强制以本机版本覆盖云端".to_string()
@@ -910,9 +995,7 @@ pub async fn webdav_sync_now(
                     return Err("云端冲突副本完整性校验失败（SHA-256 不一致），已中止同步".to_string());
                 }
             }
-            if serde_json::from_slice::<serde_json::Value>(&remote_bytes).is_err() {
-                return Err("云端冲突副本 JSON 格式损坏，已中止同步".to_string());
-            }
+            validate_remote_snapshot(&remote_bytes)?;
             let backup_file = meta_dir.join("backups").join(&backup_name);
             atomic_write(&backup_file, &remote_bytes)?;
             conflict_backup_path = Some(backup_file.to_string_lossy().to_string());
@@ -953,23 +1036,13 @@ pub async fn webdav_sync_now(
                 .collect()
         })
         .unwrap_or_default();
-    let remote_annots: BTreeMap<String, String> = remote_manifest
-        .as_ref()
-        .map(|m| {
-            m.annotations
-                .iter()
-                .filter(|(k, _)| is_safe_flat_filename(k))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-
     let semaphore = Arc::new(Semaphore::new(SIDECAR_CONCURRENCY));
     let mut merged_assets = remote_assets.clone();
     let mut merged_annots = remote_annots.clone();
+    merged_annots.retain(|k, _| is_safe_flat_filename(k));
 
     let asset_plan = plan_file_sync(&local_assets, &remote_assets, pulled_db);
-    let annot_plan = plan_file_sync(&local_annots, &remote_annots, pulled_db);
+
 
     enum SidecarOutcome {
         Uploaded { is_asset: bool, name: String, hash: String },
@@ -1043,6 +1116,9 @@ pub async fn webdav_sync_now(
                     }
                     Err(e) => return Err(e.to_string()),
                 };
+                if sha256_hex(&bytes) != hash {
+                    return Err(format!("本地墨迹 {} 已更新，请重新同步", name));
+                }
                 backend
                     .put_bytes(
                         &client,
@@ -1061,6 +1137,7 @@ pub async fn webdav_sync_now(
             let client = client.clone();
             let backend = backend.clone();
             let path = meta_dir.join("annotations").join(&name);
+            let previous = local_annots.get(&name).cloned();
             join_set.spawn(async move {
                 let _permit = sem.acquire_owned().await.map_err(|e| e.to_string())?;
                 if let Some(bytes) = backend
@@ -1070,10 +1147,16 @@ pub async fn webdav_sync_now(
                     if sha256_hex(&bytes) != hash {
                         return Err(format!("远端墨迹 {} 校验失败，已中止同步", name));
                     }
+                    serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
+                        .map_err(|_| format!("远端墨迹 {} 格式错误", name))?;
+                    let _guard = lock_vault_io();
+                    if fs::read(&path).ok().as_deref().map(sha256_hex) != previous {
+                        return Err(format!("下载期间本地墨迹 {} 已修改，请重新同步", name));
+                    }
                     atomic_write(&path, &bytes)?;
                     return Ok(SidecarOutcome::Downloaded { is_asset: false, name, hash });
                 }
-                Ok(SidecarOutcome::Skipped)
+                Err(format!("远端缺少墨迹 {}，已停止同步", name))
             });
         }
     }
@@ -1101,13 +1184,13 @@ pub async fn webdav_sync_now(
     }
 
     // 3. 附件同步完成后再上传主库（>=4KB 自动 gzip 压缩为 db.json.gz），最后更新 sync-manifest.json（原子发布顺序）
-    if let Some(bytes) = pending_push_db {
-        remote_compressed_flag = push_remote_db(&client, &backend, bytes).await?;
+    let final_db_bytes = synced_bytes.ok_or("没有可同步的知识库")?;
+    if push_db {
+        remote_compressed_flag = push_remote_db(&client, &backend, &final_db_bytes).await?;
         uploaded_files += 1;
     }
-
-    let final_db_bytes = fs::read(&db_path).ok();
-    let final_db_sha = final_db_bytes.as_deref().map(sha256_hex);
+    // 哈希与基准必须来自实际传输的快照，网络请求期间本机可能又写入了新卡片。
+    let final_db_sha = Some(sha256_hex(&final_db_bytes));
     let synced_at = now_millis();
 
     if uploaded_files > 0 || remote_manifest.is_none() {
@@ -1116,7 +1199,7 @@ pub async fn webdav_sync_now(
             db_sha256: final_db_sha.clone(),
             db_compressed: remote_compressed_flag,
             assets: merged_assets,
-            annotations: merged_annots,
+            annotations: merged_annots.clone(),
         };
         let manifest_bytes = serde_json::to_vec_pretty(&next_manifest).map_err(|e| e.to_string())?;
         backend
@@ -1136,15 +1219,31 @@ pub async fn webdav_sync_now(
         message = format!("已从云端拉取 {} 个附件/墨迹文件", downloaded_files);
     }
 
-    if let Some(ref bytes) = final_db_bytes {
-        let _ = write_sync_base_for_root(&app, &root, bytes);
+    if pulled_db {
+        let _guard = lock_vault_io();
+        let current = match fs::read(&db_path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        if current.as_deref().map(sha256_hex) != local_db_sha {
+            return Err("下载期间本地库已更新，已保留修改，请重新同步".into());
+        }
+        if let Some(old) = current {
+            let backup = meta_dir.join("backups").join(format!("db.pre-pull.{}.json", synced_at));
+            atomic_write(&backup, &old)?;
+        }
+        atomic_write(&db_path, &final_db_bytes)?;
+        record_app_db_snapshot(&db_path, &final_db_bytes);
     }
+    write_sync_base_for_root(&app, &root, &final_db_bytes)?;
 
     save_local_sync_state(
         &meta_dir,
         &LocalSyncState {
             last_synced_at: synced_at,
             last_synced_db_sha256: final_db_sha,
+            annotation_hashes: merged_annots,
         },
     )?;
 
@@ -1163,6 +1262,32 @@ pub async fn webdav_sync_now(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_manifests_and_unknown_snapshots_are_rejected() {
+        assert!(parse_sync_manifest(br#"{"updatedAt":"#).is_err());
+        assert!(parse_sync_manifest(br#"{"updatedAt":0,"assets":{},"annotations":{}}"#).is_err());
+        let good = SyncManifest { db_sha256: Some(sha256_hex(b"db")), ..Default::default() };
+        assert!(parse_sync_manifest(&serde_json::to_vec(&good).unwrap()).is_ok());
+        assert!(validate_remote_snapshot(br#"{"unrelated":true}"#).is_err());
+        assert!(validate_remote_snapshot(br#"{"schemaVersion":5,"cards":[]}"#).is_err());
+        assert!(validate_remote_snapshot(br#"{"maps":[],"cards":[]}"#).is_ok());
+        assert!(validate_remote_snapshot(br#"{"libraries":[],"views":[],"viewItems":[],"cards":[]}"#).is_ok());
+    }
+
+    #[test]
+    fn annotation_direction_is_independent_of_database_direction() {
+        let page = "v__0.json";
+        let snapshot = |hash: &str| BTreeMap::from([(page.to_string(), hash.to_string())]);
+        let base = snapshot("one");
+        let edited = snapshot("two");
+        let erased = snapshot(&sha256_hex(b"[]"));
+        assert_eq!(plan_annotations(&base, &edited, &base, None).unwrap().to_download, [page]);
+        assert_eq!(plan_annotations(&erased, &base, &base, None).unwrap().to_upload, [page]);
+        assert!(plan_annotations(&erased, &edited, &base, Some("merge_push")).is_err());
+        assert_eq!(plan_annotations(&erased, &edited, &base, Some("ink_remote")).unwrap().to_download, [page]);
+        assert_eq!(plan_annotations(&erased, &edited, &base, Some("ink_local")).unwrap().to_upload, [page]);
+    }
 
     #[test]
     fn validate_webdav_url_blocks_bad_schemes_and_metadata_ssrf() {

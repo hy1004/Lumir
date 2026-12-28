@@ -166,6 +166,11 @@ function syncFingerprint(db: CrystalDb): string {
 export function hasSyncRelevantChanges(a: CrystalDb | null, b: CrystalDb | null): boolean {
   if (a === b) return false;
   if (!a || !b) return true;
+  // 切换标签页等纯导航操作共享所有实体数组，避免在防抖前序列化两次整库。
+  if (a.cards === b.cards && a.libraries === b.libraries && a.views === b.views &&
+      a.viewItems === b.viewItems && a.bindings === b.bindings) {
+    return a.prefs !== b.prefs && !sameValue(extractPortablePrefs(a.prefs), extractPortablePrefs(b.prefs));
+  }
   return syncFingerprint(a) !== syncFingerprint(b);
 }
 
@@ -218,6 +223,24 @@ function cardContentFingerprint(card: Card): string {
     customConfig: card.payload.customConfig,
     ...meta,
   });
+}
+
+/** 正文、主库归属和置顶可以独立修改。相互依赖的字段必须作为一组处理。 */
+function mergeCardFields(base: Card, winner: Card, other: Card): Card {
+  const result = { ...winner };
+  const groups: (keyof Card)[][] = [
+    ['libraryId', 'folderId', 'triageStatus'],
+    ['pinnedAt'], ['titleAlign'], ['titleColor'], ['icon'], ['cover'], ['aliases'], ['properties'],
+    ['cardType', 'payload', 'authorType', 'aiMeta'],
+  ];
+  for (const keys of groups) {
+    if (!keys.every(key => sameValue(winner[key], base[key]))) continue;
+    for (const key of keys) {
+      if (other[key] === undefined) delete result[key];
+      else Object.assign(result, { [key]: other[key] });
+    }
+  }
+  return result;
 }
 
 function createUniqueConflictId(baseCardId: string, losing: Card, takenIds: Set<string>): string {
@@ -810,9 +833,12 @@ export function mergeCrystalDb(
         const localWins = l.updatedAt >= r.updatedAt;
         const winner = localWins ? l : r;
         const loser = localWins ? r : l;
-        mergedCards.push(winner);
+        mergedCards.push(b ? mergeCardFields(b, winner, loser) : winner);
         stats.cardsAutoMerged += 1;
-        if (cardContentFingerprint(l) !== cardContentFingerprint(r)) {
+        const left = cardContentFingerprint(l);
+        const right = cardContentFingerprint(r);
+        const original = b && cardContentFingerprint(b);
+        if (left !== right && left !== original && right !== original) {
           conflictCopies.push(buildConflictCopyCard(id, loser, takenCardIds, nowMs));
           stats.conflictCopiesCreated += 1;
         }
@@ -923,4 +949,9 @@ export function mergeCrystalDb(
     hasConflictCopies: stats.conflictCopiesCreated > 0,
     stats,
   };
+}
+
+/** 同步请求只确认发出时的快照。重放请求期间的本地编辑，不把它们算作已上传。 */
+export function rebaseSyncResult(start: CrystalDb, current: CrystalDb, synced: CrystalDb): CrystalDb {
+  return start === current ? synced : mergeCrystalDb(start, current, synced).merged;
 }

@@ -380,6 +380,22 @@ describe('Mobile S3 client operations & end-to-end sync engine integration', () 
     expect(await sha256Hex(gotDb!)).toBe(await sha256Hex(bigPayload));
   });
 
+  it('does not overwrite an S3 database with a missing or corrupt manifest', async () => {
+    const server = new FakeS3Server();
+    const dbKey = 'lumir-notes/LumirVault/.lumir/db.json.gz';
+    const manifestKey = 'lumir-notes/LumirVault/.lumir/sync-manifest.json';
+    const original = { bytes: utf8Encode('existing'), contentType: 'application/gzip', etag: 'original' };
+    server.objects.set(dbKey, original);
+    const sync = () => runMobileWebDavSync({
+      config: syncCfg, currentDb: buildSeedDb(), assetStore: new MemoryAssetStore(), transport: server,
+    });
+    await expect(sync()).rejects.toThrow(/缺少同步清单/);
+    server.objects.set(manifestKey, { ...original, bytes: utf8Encode('{}') });
+    await expect(sync()).rejects.toThrow(/清单损坏/);
+    expect(server.objects.get(dbKey)).toBe(original);
+    expect(server.requests.some(req => req.method === 'PUT')).toBe(false);
+  });
+
   it('runs full Mobile <-> Desktop S3 sync (gzip push, pull, and 3-way auto-merge without MKCOL)', async () => {
     const server = new FakeS3Server();
     const assetStore = new MemoryAssetStore();

@@ -577,24 +577,26 @@ export function MobileSyncPanel() {
             检测到多端同时修改冲突
           </p>
           <p className="mt-1 text-micro leading-relaxed text-rose-700/90">
-            已安全保留本机版本，云端快照已存入下方「同步快照与冲突副本」列表，随时可回滚。请选择处理方式：
+            {state.ui.webdavInkConflict
+              ? '请先在两端导出完整备份。下方选择会覆盖所有冲突页的另一版墨迹，卡片仍按原规则合并。'
+              : '请选择保留的知识库版本。强制推送或拉取会覆盖另一端的卡片和冲突页墨迹，请先导出备份。'}
           </p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             <Button
               variant="solid"
               size="sm"
               disabled={syncing}
-              onClick={() => void actions.syncWebDav('force_push')}
+              onClick={() => void actions.syncWebDav(state.ui.webdavInkConflict ? 'ink_local' : 'force_push')}
             >
-              保留本机并强推
+              {state.ui.webdavInkConflict ? '保留本机墨迹' : '保留本机并强推'}
             </Button>
             <Button
               variant="outline"
               size="sm"
               disabled={syncing}
-              onClick={() => void actions.syncWebDav('force_pull')}
+              onClick={() => void actions.syncWebDav(state.ui.webdavInkConflict ? 'ink_remote' : 'force_pull')}
             >
-              采用云端覆盖本机
+              {state.ui.webdavInkConflict ? '保留云端墨迹' : '采用云端覆盖本机'}
             </Button>
           </div>
         </div>

@@ -2571,6 +2571,26 @@ function normalizeV4(raw: RawDb, usedCardIds: Set<string>): {
 // 入口
 // ---------------------------------------------------------------------------
 
+/** 在容错迁移之前校验外部快照，避免把损坏的备份修复成空库并覆盖本机。 */
+export function validateSnapshot(input: unknown): void {
+  const raw = asRecord(input);
+  const version = raw.schemaVersion;
+  if (version !== undefined &&
+      (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > SCHEMA_VERSION)) {
+    throw new Error('不支持此知识库版本，请检查备份或升级 Lumir');
+  }
+  const modern = (typeof version === 'number' && version >= 4) ||
+    'libraries' in raw || 'views' in raw || 'viewItems' in raw;
+  const required = modern ? ['cards', 'libraries', 'views', 'viewItems'] : ['cards', 'maps'];
+  for (const key of [...required, 'bindings', 'hubs', 'refs']) {
+    if (!(key in raw) && !required.includes(key)) continue;
+    const rows = raw[key];
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+      throw new Error(`不是有效的 Lumir 知识库备份（${key} 缺失或格式错误）`);
+    }
+  }
+}
+
 function rawShape(input: unknown): RawDb {
   return asRecord(input) as RawDb;
 }

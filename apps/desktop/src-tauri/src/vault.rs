@@ -141,7 +141,7 @@ fn check_external_db_change_with_tracker(
     }
 }
 
-fn lock_vault_io() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn lock_vault_io() -> std::sync::MutexGuard<'static, ()> {
     VAULT_IO_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
@@ -1114,12 +1114,7 @@ pub async fn vault_put_page_strokes(
             .join(".lumir")
             .join("annotations")
             .join(format!("{}__{}.json", safe_vid, page));
-        if strokes_json.trim() == "[]" {
-            if path.exists() {
-                let _ = fs::remove_file(&path);
-            }
-            return Ok(());
-        }
+        // 空数组是可跨设备同步的清空标记。删除文件会让旧墨迹被重新下载。
         atomic_write(&path, strokes_json.as_bytes())
     })
     .await
@@ -1140,7 +1135,9 @@ pub async fn vault_list_annotated_pages(app: AppHandle, view_id: String) -> Resu
                     if let Some(rest) = name.strip_prefix(&prefix) {
                         if let Some(num_str) = rest.strip_suffix(".json") {
                             if let Ok(p) = num_str.parse::<u32>() {
-                                pages.push(p);
+                                if entry.metadata().map(|meta| meta.len() > 2).unwrap_or(false) {
+                                    pages.push(p);
+                                }
                             }
                         }
                     }

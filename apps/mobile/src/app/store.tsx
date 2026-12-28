@@ -61,8 +61,9 @@ import {
   type WebDavConflictResolution,
 } from '@/data/mobileWebdav';
 import { exportArchiveFile } from '@/lib/share';
+import { rebaseSyncResult } from '@lumir/core/domain/syncMerge';
 import { checkInvariants } from '@lumir/core/domain/invariants';
-import { DEFAULT_AI_PREFS, normalizeDb, repairFutureCaptures, sanitizeAiPrefsForExport } from '@lumir/core/domain/migrate';
+import { DEFAULT_AI_PREFS, normalizeDb, repairFutureCaptures, sanitizeAiPrefsForExport, validateSnapshot } from '@lumir/core/domain/migrate';
 import { writeClipboard } from '@lumir/core/lib/clipboard';
 import { docHasContent, listTableBlocks, markdownFromDoc } from '@lumir/core/domain/richdoc';
 import {
@@ -443,6 +444,7 @@ export interface UiState {
   vaultPath: string | null;
   /** 远程同步状态（WebDAV / S3 对象存储） */
   webdavSyncStatus: WebDavSyncStatus;
+  webdavInkConflict?: boolean;
   webdavSyncMessage: string | null;
   webdavLastSyncedAt: number | null;
   remoteSyncProvider: SyncProvider;
@@ -1347,7 +1349,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // 落盘
   // -------------------------------------------------------------------------
   const persist = useCallback(
-    async (db: CrystalDb) => {
+    async (db: CrystalDb, requireSuccess = false) => {
       const repo = repoRef.current;
       if (!repo) return;
       // 装载完成前不写盘：此时 latestRef 里还是 emptyDb，flush 会把磁盘清空
@@ -1361,6 +1363,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const message = error instanceof Error ? error.message : String(error);
         dispatch({ type: 'saving', saving: 'error', error: message });
         errorToast(`本地写入失败：${message}。数据仍在内存中，请先导出备份。`);
+        if (requireSuccess) throw error;
       }
     },
     [errorToast],
@@ -5775,6 +5778,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       let db: CrystalDb;
       try {
+        validateSnapshot(raw);
         db = normalizeDb(raw);
       } catch (error) {
         errorToast(`备份解析失败：${error instanceof Error ? error.message : String(error)}`);
@@ -6009,6 +6013,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patchUi({
         remoteSyncProvider: provider,
         webdavSyncStatus: 'syncing',
+        webdavInkConflict: false,
         webdavSyncMessage:
           resolution === 'force_push'
             ? `正在以本机版本强制推送至 ${providerLabel}…`
@@ -6020,20 +6025,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         // 同步前确保内存中的未防抖改动已落盘
         if (repoRef.current && lastSavedRef.current !== latestRef.current.db) {
-          await persist(latestRef.current.db);
+          await persist(latestRef.current.db, true);
         }
 
+        const syncStart = latestRef.current.db;
         const result = await runMobileWebDavSync({
           config: cfg,
-          currentDb: latestRef.current.db,
+          currentDb: syncStart,
           assetStore: getAssetStore(),
           resolution,
         });
 
         const resolvedProvider: SyncProvider = result.provider ?? provider;
 
-        if (result.status === 'conflict') {
+        if (result.status === 'conflict' || result.status === 'ink_conflict') {
           patchUi({
+            webdavInkConflict: result.status === 'ink_conflict',
             remoteSyncProvider: resolvedProvider,
             webdavSyncStatus: 'conflict',
             webdavSyncMessage: result.message,
@@ -6066,21 +6073,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
               uiMode: currentPrefs.uiMode ?? normalized.prefs.uiMode,
             },
           };
-          if (repoRef.current) {
-            await repoRef.current.replaceAll(hydratedDb);
-          }
-          lastSavedRef.current = hydratedDb;
-          lastSyncedContentDbRef.current = hydratedDb;
-          await recordSyncedStateAfterPull(hydratedDb, result.remoteDbSha, result.syncedAt);
+          const nextDb = rebaseSyncResult(syncStart, latestRef.current.db, hydratedDb);
+          // 同步更新内存后再等待落盘，避免在 await 期间产生的编辑被旧快照覆盖。
+          latestRef.current = { ...latestRef.current, db: nextDb };
           dispatch({
             type: 'hydrate',
-            db: hydratedDb,
+            db: nextDb,
             fallbackReason: latestRef.current.ui.fallbackReason,
             storageKind: latestRef.current.ui.storageKind,
             vaultPath: latestRef.current.ui.vaultPath,
           });
+          await persist(nextDb, true);
+          lastSyncedContentDbRef.current = hydratedDb;
+          await recordSyncedStateAfterPull(hydratedDb, result.remoteDbSha, result.syncedAt);
         } else {
-          lastSyncedContentDbRef.current = latestRef.current.db;
+          lastSyncedContentDbRef.current = syncStart;
         }
 
         const finalMessage =
@@ -6194,6 +6201,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!state.ui.hydrated) return;
     const cfg = webDavConfigRef.current;
     if (!cfg.enabled || !isRemoteSyncConfigured(cfg) || !cfg.syncOnEdit) return;
+    if (state.ui.webdavSyncStatus === 'syncing' || state.ui.webdavSyncStatus === 'conflict' ||
+        state.ui.webdavSyncStatus === 'error') return;
     if (!hasSyncRelevantChanges(lastSyncedContentDbRef.current, state.db)) return;
     const delayMs = Math.max(5, Math.min(300, cfg.editDebounceSeconds || 20)) * 1000;
     const timer = window.setTimeout(() => {
@@ -6209,7 +6218,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [state.db, state.ui.hydrated, webDavConfigRev, syncWebDav]);
+  }, [state.db, state.ui.hydrated, state.ui.webdavSyncStatus, webDavConfigRev, syncWebDav]);
 
   const setViewDisplayMode = useCallback(
     (mode: ViewDisplayMode) => {

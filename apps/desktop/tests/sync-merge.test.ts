@@ -19,7 +19,7 @@ import {
   updateCardDoc,
 } from '@lumir/core/domain/ops';
 import { docFromMarkdown } from '@lumir/core/domain/richdoc';
-import { hasSyncRelevantChanges, mergeCrystalDb } from '@lumir/core/domain/syncMerge';
+import { hasSyncRelevantChanges, mergeCrystalDb, rebaseSyncResult } from '@lumir/core/domain/syncMerge';
 import { UNCATEGORIZED_LIB_ID, isNoteCard, type CrystalDb } from '@lumir/core/domain/types';
 
 function cloneDb(db: CrystalDb): CrystalDb {
@@ -282,4 +282,29 @@ describe('Remote Sync Provider Config & S3 Presets', () => {
     expect(byId.get('aliyun-oss')?.forcePathStyle).toBe(false);
     expect(byId.get('tencent-cos')?.forcePathStyle).toBe(false);
   });
+});
+
+
+it('retains edits made during a pull and keeps them pending for the next push', () => {
+  const start = buildSeedDb();
+  const local = insertCard(start, makeRichNoteCard({ id: 'local', markdown: '同步中新增' }));
+  const remote = insertCard(start, makeRichNoteCard({ id: 'remote', markdown: '另一台设备新增' }));
+  const rebased = rebaseSyncResult(start, local, remote);
+  expect(rebased.cards.map(c => c.id)).toEqual(expect.arrayContaining(['local', 'remote']));
+  expect(hasSyncRelevantChanges(remote, rebased)).toBe(true);
+  expect(rebaseSyncResult(start, start, remote)).toBe(remote);
+  expect(checkInvariants(rebased)).toEqual([]);
+});
+
+it('does not traverse card contents for navigation changes and still compares portable prefs', () => {
+  const db = buildSeedDb();
+  const cards = new Proxy(db.cards, {
+    get() { throw new Error('Unexpected full card scan'); },
+  });
+  const before = { ...db, cards, prefs: { ...db.prefs, activeTab: 'cards' as const } };
+  const after = { ...before, prefs: { ...before.prefs, activeTab: 'views' as const } };
+  expect(hasSyncRelevantChanges(before, after)).toBe(false);
+  expect(hasSyncRelevantChanges(before, {
+    ...after, prefs: { ...after.prefs, colorfulHeadings: !before.prefs.colorfulHeadings },
+  })).toBe(true);
 });
