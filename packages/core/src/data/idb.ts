@@ -320,6 +320,8 @@ export class IndexedDbRepository implements CrystalRepository {
         }
         metaStore.put({ key: META_SAVED_AT, value: Date.now() } satisfies MetaRecord);
 
+        // 所有写请求均已入队。立即提交，避免刷新时仍在等待请求回调。
+        tx.commit?.();
         await transactionDone(tx);
         this.lastSaved = snapshot;
         return;
@@ -344,6 +346,7 @@ export class IndexedDbRepository implements CrystalRepository {
       ];
       for (const row of meta) tx.objectStore('meta').put(row);
 
+      tx.commit?.();
       await transactionDone(tx);
       this.lastSaved = snapshot;
       this.hasCleanedLegacy = true;

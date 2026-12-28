@@ -47,26 +47,9 @@ async function verify(browser, platform) {
       if (expected[i] !== next[i]) await el.click();
       assert.equal(await el.getAttribute('aria-checked'), String(next[i]), key);
     }
-    await settings.getByRole('button', { name: mobile ? '返回' : '关闭设置 (Esc)', exact: true }).click();
-    if (mobile) await page.locator('[data-tab="cards"]').click();
-    // Wait for IndexedDB to confirm the actual change, including mobile navigation.
-    const saved = () => page.evaluate(async ({ tools, next, mobile }) => {
-      const request = q => new Promise((resolve, reject) => {
-        q.onsuccess = () => resolve(q.result);
-        q.onerror = () => reject(q.error);
-      });
-      const db = await request(indexedDB.open('crystal-pkm'));
-      try {
-        const { value: prefs } = await request(db.transaction('meta').objectStore('meta').get('prefs'));
-        return (!mobile || prefs.activeTab === 'cards') &&
-          tools.every((key, i) => (prefs.modules?.[key] ?? true) === next[i]);
-      } finally {
-        db.close();
-      }
-    }, { tools, next, mobile });
-    for (let i = 0; i < 80 && !(await saved()); i++) await page.waitForTimeout(50);
-    assert.ok(await saved(), 'Settings did not persist');
+    // Reload immediately, without closing settings or waiting for autosave.
     await page.reload({ waitUntil: 'networkidle' });
+    if (mobile) await page.locator('[data-tab="cards"]').click();
     await page.getByText('周五读书会', { exact: true }).first().waitFor();
   }
 
