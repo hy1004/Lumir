@@ -19,6 +19,7 @@
  * 换主题时保留这些 id 但内容全部重写。
  */
 
+import { STARTER_MODULES } from '@lumir/core/domain/modules';
 import { welcomePayload } from '@lumir/core/data/starter';
 import { addDays, parseTimestamp, toDateKey, toTimestamp } from '@lumir/core/lib/date';
 import { ORDER_START, ORDER_STEP, orderFromNumber } from '@lumir/core/domain/order';
@@ -1307,6 +1308,7 @@ export function buildStarterDb(now: Date = new Date()): CrystalDb {
     cards,
     bindings: [],
     prefs: {
+      modules: { ...STARTER_MODULES },
       activeTab: 'cards',
       activeLibraryId: 'lib_notes',
       activeViewId: null,

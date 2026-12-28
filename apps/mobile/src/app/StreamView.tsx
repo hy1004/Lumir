@@ -19,7 +19,7 @@ import { useApp } from './store';
 import { TAB_SCROLL_TOP_EVENT, type TabScrollTopDetail } from './events';
 import { useScrollMemory } from './scrollMemory';
 import { CardView } from '@/components/cards/CardView';
-import { EmptyState, cn } from '@/components/ui';
+import { EmptyState } from '@/components/ui';
 import { Icon } from '@/components/Icon';
 import { DatabaseTableView } from '@/components/views/DatabaseTableView';
 import { useI18n } from '@/i18n';
@@ -188,48 +188,24 @@ export function StreamView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-cards-tab="true">
-      {/* 统一轻筛选条：文件夹 / 收集箱整理 / 日期聚焦 / 标签管理收口到唯一一行 */}
-      <FolderBar />
-
-      {/* 视图模式切换：流 / 表格 / 看板 */}
-      <div className="shrink-0 border-b border-line-soft/75 bg-paper px-4 py-1.5">
-        <div className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-2">
-          <div
-            role="tablist"
-            aria-label={t('切换视图模式', 'Switch view mode')}
-            className="inline-flex items-center rounded-xl bg-black/[0.045] p-1"
-          >
-            {(
-              [
-                { id: 'stream', icon: 'stream', zh: '流', en: 'Stream' },
-                { id: 'table', icon: 'table', zh: '表格', en: 'Table' },
-                { id: 'board', icon: 'kanban', zh: '看板', en: 'Board' },
-              ] as const
-            ).map((item) => {
-              const active = viewMode === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setViewMode(item.id)}
-                  className={cn(
-                    'press inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-caption font-medium transition-colors',
-                    active
-                      ? 'bg-surface text-ink-900 shadow-hairline'
-                      : 'text-ink-500 hover:text-ink-800',
-                  )}
-                >
-                  <Icon name={item.icon} className="h-3.5 w-3.5" />
-                  <span>{t(item.zh, item.en)}</span>
-                </button>
-              );
-            })}
-          </div>
-          <span className="font-mono text-micro tabular-nums text-ink-400">
-            {scopeCards.length}
-          </span>
+      <div className="shrink-0 border-b border-line-soft px-4">
+        <div className="mx-auto flex w-full max-w-2xl items-center gap-3">
+          <FolderBar />
+          <label className="relative ml-auto flex h-11 shrink-0 items-center gap-1.5 rounded-md px-1 text-caption font-medium text-ink-600 focus-within:ring-2 focus-within:ring-accent-500">
+            <Icon name={viewMode === 'board' ? 'kanban' : viewMode} className="h-4 w-4" />
+            <span>{viewMode === 'stream' ? t('列表', 'List') : viewMode === 'table' ? t('表格', 'Table') : t('看板', 'Board')}</span>
+            <Icon name="chevronDown" className="h-3 w-3" />
+            <select
+              aria-label={t('切换视图模式', 'Switch view mode')}
+              value={viewMode}
+              onChange={event => setViewMode(event.target.value as typeof viewMode)}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            >
+              <option value="stream">{t('列表', 'List')}</option>
+              <option value="table">{t('表格', 'Table')}</option>
+              <option value="board">{t('看板', 'Board')}</option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -248,14 +224,11 @@ export function StreamView() {
             <>
               {pinnedCards.length > 0 ? (
                 <section aria-label="置顶卡片" className="pb-1">
-                  <div className="flex items-center gap-1.5 px-1 pb-2 pt-3">
-                    <Icon name="pin" className="h-3.5 w-3.5 text-amber-600" />
-                    <h2 className="text-caption font-semibold tracking-wide text-ink-700">置顶</h2>
-                    <span className="font-mono text-micro tabular-nums text-ink-300">
-                      {pinnedCards.length}
-                    </span>
+                  <div className="flex items-center gap-1.5 px-1 pt-4">
+                    <Icon name="pin" className="h-3.5 w-3.5 text-ink-400" />
+                    <h2 className="text-caption font-medium text-ink-500">{t('置顶', 'Pinned')}</h2>
                   </div>
-                  <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-col divide-y divide-line-soft">
                     {pinnedCards.map((card, cardIndex) => (
                       <CardView
                         key={card.id}
@@ -275,7 +248,7 @@ export function StreamView() {
                 const isToday = group.dateKey === today;
                 return (
                   <section key={group.dateKey} className="group/day">
-                    <div className="sticky top-0 z-10 -mx-4 flex items-baseline gap-2 bg-paper/85 px-4 pb-2 pt-5 backdrop-blur-xl">
+                    <div className="sticky top-0 z-10 -mx-4 flex items-baseline gap-2 bg-paper/85 px-5 pb-1 pt-5 backdrop-blur-xl">
                       <h2
                         className={
                           isToday
@@ -292,7 +265,7 @@ export function StreamView() {
                       ) : null}
                     </div>
 
-                    <div className="flex flex-col gap-2.5 pb-1">
+                    <div className="flex flex-col divide-y divide-line-soft pb-1">
                       {group.cards.map((card, cardIndex) => (
                         <CardView
                           key={card.id}

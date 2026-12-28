@@ -67,3 +67,18 @@ pnpm android:sync   # 若修改了 apps/mobile/ 前端或 Capacitor 插件配置
 - 同步清单损坏，或缺少清单且已有 `db.json` 或 `db.json.gz` 时，停止写入。请从同一份备份恢复主库与清单，避免将旧库直接覆盖到远端。
 - 两端在本机同步状态中记录每页墨迹摘要。擦空的页保留 `[]`，未下载的页没有本地记录。遇到同页冲突时，先分别导出完整备份，再选择保留本机或云端的冲突页。批注选择不强制覆盖卡片。旧客户端可能仍会按主库方向覆盖墨迹，建议两端一起升级。
 - 归档和 JSON 恢复均先检查版本、卡片和库结构，再进行迁移。可在仓库根目录执行 `pnpm build:mobile && node apps/mobile/scripts/verify-sync.cjs` 验证慢速拉取与无效归档。脚本在临时 Chrome 上下文中使用模拟 WebDAV，支持用 `CHROME_PATH` 指定浏览器路径。
+
+## 5. 快捷工具与界面验收
+
+桌面端在「设置 → 功能扩展 → 快捷工具」调整入口，手机端在「我的 → 设置 → 快捷工具」调整。开关沿用 `prefs.modules`，参与现有的偏好同步。旧库没有覆写值时保留原入口。新工作台默认收起顶栏 AI 按钮和 AI 知识园丁。
+
+| 开关 | 关闭后的影响 |
+| --- | --- |
+| 网页剪藏 | 隐藏新建菜单、工具列表与搜索中的剪藏命令 |
+| 笔记模板 | 隐藏模板库、新建、插入、另存为模板和管理入口。已保存的模板及日记默认模板继续保留 |
+| AI 知识园丁 | 隐藏体检入口与命令，保留普通 AI 对话 |
+| 顶栏 AI 按钮 | 仅隐藏顶栏按钮，其他 AI 入口和快捷键仍可用 |
+
+在根目录运行 `pnpm build`，再运行 `node apps/mobile/scripts/verify-workspace.cjs`。脚本用独立 Chrome 上下文验证双端速记、工具的组合开关、重载、菜单和命令搜索，以及重新开启后的弹窗。可用 `CHROME_PATH` 指定浏览器。
+
+界面示例可查看[桌面起始页](desktop/images/home.png)、[桌面快捷工具](desktop/images/quick-tools.png)、[移动端卡片列表](mobile/screenshots/notes-list.png)和[移动端快捷工具](mobile/screenshots/quick-tools.png)。

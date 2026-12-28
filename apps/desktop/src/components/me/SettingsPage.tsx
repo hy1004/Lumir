@@ -17,7 +17,7 @@ import { BrandMark } from '@/components/BrandMark';
 import { Icon, type IconName } from '@/components/Icon';
 import { Button, EmptyState, IconButton, Input, Segmented, cn, type SegmentedOption } from '@/components/ui';
 import { useI18n } from '@/i18n';
-import { isModuleEnabled } from '@lumir/core/domain/modules';
+import { SHORTCUT_MODULES, isModuleEnabled } from '@lumir/core/domain/modules';
 import { MODULE_REGISTRY } from '@/modules/registry';
 import {
   selectLibrary,
@@ -710,29 +710,31 @@ export function SettingsPage() {
                   }
                 />
 
-                <SettingRow
-                  label={t('每日日记默认模板', 'Daily Note Template')}
-                  description={t(
-                    '在模板库中预览、编辑或指定点击「今日日记」时自动套用的模板。',
-                    'Manage or pick the default template used for Daily Notes.',
-                  )}
-                  control={
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => {
-                        actions.closeSettings();
-                        window.dispatchEvent(
-                          new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                            detail: { mode: 'create' },
-                          }),
-                        );
-                      }}
-                    >
-                      {t('管理模板…', 'Manage Templates…')}
-                    </Button>
-                  }
-                />
+                {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+                  <SettingRow
+                    label={t('每日日记默认模板', 'Daily Note Template')}
+                    description={t(
+                      '在模板库中预览、编辑或指定点击「今日日记」时自动套用的模板。',
+                      'Manage or pick the default template used for Daily Notes.',
+                    )}
+                    control={
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => {
+                          actions.closeSettings();
+                          window.dispatchEvent(
+                            new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                              detail: { mode: 'create' },
+                            }),
+                          );
+                        }}
+                      >
+                        {t('管理模板…', 'Manage Templates…')}
+                      </Button>
+                    }
+                  />
+                ) : null}
 
                 <div className="py-3.5">
                   <div className="mb-2">
@@ -793,28 +795,50 @@ export function SettingsPage() {
 
             {section === 'extensions' ? (
               <div className="space-y-5">
-                <p
-                  data-explain=""
-                  className="rounded-xl border border-line-soft bg-paper/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-ink-500"
-                >
-                  按需开启内置功能模块，保持工作台克制清爽。未开启的模块不会占用侧边栏与命令面板；关闭模块不会删除你已创建的卡片数据。
-                </p>
+                <section aria-label={t('快捷工具', 'Quick tools')}>
+                  <h3 className="mb-2 text-[12px] font-medium text-ink-500">{t('快捷工具', 'Quick tools')}</h3>
+                  <div className="divide-y divide-line-soft">
+                    {SHORTCUT_MODULES.map(item => {
+                      const enabled = isModuleEnabled(state.db.prefs, item.id);
+                      const label = t(item.name, item.english);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="switch"
+                          aria-label={label}
+                          aria-checked={enabled}
+                          data-module-row={item.id}
+                          onClick={() => actions.setModuleEnabled(item.id, !enabled)}
+                          className="flex min-h-12 w-full items-center justify-between gap-4 px-1 py-2.5 text-left hover:bg-paper-deep/60"
+                        >
+                          <span>
+                            <span className="block text-[13px] font-medium text-ink-900">{label}</span>
+                            <span data-explain="" className="mt-0.5 block text-[11.5px] text-ink-400">{t(item.description, item.hint)}</span>
+                          </span>
+                          <span aria-hidden="true" className={cn('flex h-5 w-9 shrink-0 items-center rounded-full transition-colors', enabled ? 'bg-accent-600' : 'bg-ink-300/60')}>
+                            <span className={cn('h-4 w-4 rounded-full bg-white transition-transform', enabled ? 'translate-x-[18px]' : 'translate-x-[2px]')} />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
 
                 {/* Lumir 2.0：工作台侧栏可选模块独立开关 */}
                 <div>
                   <div className="mb-2 flex items-center justify-between">
-                    <h3 className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-ink-400">
-                      工作台可选视图
+                    <h3 className="text-[12px] font-medium text-ink-500">
+                      {t('侧栏工具', 'Sidebar tools')}
                     </h3>
                   </div>
-                  <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line bg-paper/45">
+                  <div className="divide-y divide-line-soft">
                     {(
                       [
                         {
                           flag: 'enableTasksHub',
-                          name: '全局待办',
-                          desc: '在左侧栏高频工具区显示全局待办汇总入口（关闭后仍可随时用 ⌘K 打开）。',
-                          icon: 'todo',
+                          name: t('全局待办', 'Tasks'),
+                          desc: t('查看各个主库的待办与截止日期', 'Tasks and due dates across libraries'),
                           enabled: state.db.prefs.enableTasksHub !== false,
                           onOpen: () => {
                             actions.closeSettings();
@@ -823,9 +847,8 @@ export function SettingsPage() {
                         },
                         {
                           flag: 'enableCalendarView',
-                          name: '日历视图',
-                          desc: '在左侧栏高频工具区显示月历与按日回顾入口（关闭后仍可用 ⌘K 打开）。',
-                          icon: 'clock',
+                          name: t('日历视图', 'Calendar'),
+                          desc: t('按日期浏览笔记和待办', 'Browse notes and tasks by date'),
                           enabled: state.db.prefs.enableCalendarView !== false,
                           onOpen: () => {
                             actions.closeSettings();
@@ -834,9 +857,8 @@ export function SettingsPage() {
                         },
                         {
                           flag: 'enableFlashcardsReview',
-                          name: '间隔复习',
-                          desc: '在左侧栏高频工具区显示 FSRS 间隔复习入口（关闭后仍可用 ⌘K 打开）。',
-                          icon: 'flip',
+                          name: t('间隔复习', 'Flashcards'),
+                          desc: t('按记忆曲线复习抽认卡', 'Review flashcards on a schedule'),
                           enabled: state.db.prefs.enableFlashcardsReview !== false,
                           onOpen: () => {
                             actions.closeSettings();
@@ -845,9 +867,8 @@ export function SettingsPage() {
                         },
                         {
                           flag: 'enableKnowledgeAtlas',
-                          name: '知识地图（语义缩放版图）',
-                          desc: '类 Connected Papers × 谷歌地图的语义知识地形图，按相似度自动聚落，四级缩放切换大洲板块、区域群落、节点与卡片摘要明细。',
-                          icon: 'map',
+                          name: t('知识地图', 'Knowledge atlas'),
+                          desc: t('按主题和相似度浏览笔记', 'Explore notes grouped by topic'),
                           enabled: state.db.prefs.enableKnowledgeAtlas !== false,
                           onOpen: () => {
                             actions.closeSettings();
@@ -856,9 +877,8 @@ export function SettingsPage() {
                         },
                         {
                           flag: 'showAiInSidebar',
-                          name: 'Lumir AI 独立工作台入口',
-                          desc: '在左侧栏「更多工具」显示 Lumir AI 独立全页工作台入口（关闭后仍可随时用顶栏 ✨ AI 或 ⌘J 唤起）。',
-                          icon: 'sparkles',
+                          name: t('Lumir AI 工作台', 'Lumir AI workspace'),
+                          desc: t('在独立页面中使用 AI', 'Open AI in a separate view'),
                           enabled: state.db.prefs.showAiInSidebar !== false,
                           onOpen: () => {
                             actions.closeSettings();
@@ -867,9 +887,8 @@ export function SettingsPage() {
                         },
                         {
                           flag: 'enableDailyReview',
-                          name: '每日复盘（12 周热力图）',
-                          desc: '开启后在侧栏「更多工具」出现「每日复盘」，展示 12 周记录热度图、连续天数统计与按日回看。',
-                          icon: 'calendar',
+                          name: t('每日复盘', 'Daily review'),
+                          desc: t('查看近 12 周的记录和活跃天数', 'See your last 12 weeks of activity'),
                           enabled: state.db.prefs.enableDailyReview === true,
                           onOpen: () => {
                             actions.closeSettings();
@@ -878,9 +897,8 @@ export function SettingsPage() {
                         },
                         {
                           flag: 'enableGraphView',
-                          name: '知识图谱（关系网络）',
-                          desc: '开启后在侧栏「更多工具」出现「知识图谱」，以 60fps 力导向网络浏览双链、白板连线与标签共现。',
-                          icon: 'graph',
+                          name: t('知识图谱', 'Knowledge graph'),
+                          desc: t('查看双链、白板连线和标签关系', 'Explore links, connections and tags'),
                           enabled: state.db.prefs.enableGraphView === true,
                           onOpen: () => {
                             actions.closeSettings();
@@ -891,23 +909,12 @@ export function SettingsPage() {
                         flag: SidebarExtensionFlag;
                         name: string;
                         desc: string;
-                        icon: IconName;
                         enabled: boolean;
                         onOpen?: () => void;
                       }>
                     ).map((ext) => (
-                      <div key={ext.flag} className="flex items-center justify-between gap-4 px-3.5 py-3">
+                      <div key={ext.flag} className="flex items-center justify-between gap-4 px-1 py-2.5">
                         <div className="flex min-w-0 flex-1 items-start gap-3">
-                          <span
-                            className={cn(
-                              'mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border transition-colors',
-                              ext.enabled
-                                ? 'border-accent-200 bg-accent-50 text-accent-600'
-                                : 'border-line bg-surface text-ink-400',
-                            )}
-                          >
-                            <Icon name={ext.icon} className="h-4 w-4" />
-                          </span>
                           <div className="min-w-0 flex-1">
                             <p className="text-[13px] font-medium text-ink-900">{ext.name}</p>
                             <p data-explain="" className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
@@ -917,25 +924,25 @@ export function SettingsPage() {
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           {ext.enabled && ext.onOpen ? (
-                            <Button variant="outline" size="xs" onClick={ext.onOpen}>
-                              打开
+                            <Button variant="ghost" size="xs" onClick={ext.onOpen}>
+                              {t('打开', 'Open')}
                             </Button>
                           ) : null}
                           <button
                             type="button"
                             role="switch"
                             aria-checked={ext.enabled}
-                            aria-label={`${ext.enabled ? '关闭' : '开启'}${ext.name}`}
+                            aria-label={ext.name}
                             onClick={() => actions.setExtensionFlag(ext.flag, !ext.enabled)}
                             className={cn(
-                              'press relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors',
+                              'press relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
                               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/40',
                               ext.enabled ? 'bg-accent-600' : 'bg-ink-300/60',
                             )}
                           >
                             <span
                               className={cn(
-                                'pointer-events-none block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform',
+                                'pointer-events-none block h-4 w-4 rounded-full bg-white shadow-sm transition-transform',
                                 ext.enabled ? 'translate-x-[18px]' : 'translate-x-[2px]',
                               )}
                             />

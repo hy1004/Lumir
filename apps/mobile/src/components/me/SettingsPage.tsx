@@ -30,7 +30,7 @@ import {
 import { AI_PROVIDER_PRESETS, providerPresetOf, testProviderConnection } from '@lumir/core/ai';
 import { getVectorIndexStats, indexCardsEmbeddings } from '@lumir/core/ai/embeddings';
 import { importMarkdownVaultFiles, type MarkdownImportFile } from '@lumir/core/lib/markdownImport';
-import { CORE_MODULES, isModuleEnabled } from '@lumir/core/domain/modules';
+import { SHORTCUT_MODULES, CORE_MODULES, isModuleEnabled } from '@lumir/core/domain/modules';
 import { useI18n } from '@/i18n';
 import { MobileSyncPanel } from './MobileSyncPanel';
 import {
@@ -442,16 +442,34 @@ export function SettingsPage() {
       </header>
 
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto pb-safe" data-settings-scroll="true">
-        {/* ----------------------------------------------------------------
-            1. 外观与编辑
-           ---------------------------------------------------------------- */}
-        <Group
-          title={t('外观与编辑', 'Appearance & Editor')}
-          note={t(
-            '主题、语言与排版切换即时生效、不需要刷新；默认新建位置决定速记落在哪个库。',
-            'Theme, language, and typography apply instantly; default capture target sets where quick notes land.',
-          )}
-        >
+        <Group title={t('快捷工具', 'Quick tools')}>
+          {SHORTCUT_MODULES.map(item => {
+            const enabled = isModuleEnabled(state.db.prefs, item.id);
+            const label = t(item.name, item.english);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="switch"
+                aria-label={label}
+                aria-checked={enabled}
+                data-module-row={item.id}
+                onClick={() => actions.toggleModule(item.id, !enabled)}
+                className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
+              >
+                <span className="min-w-0">
+                  <span className="block text-body text-ink-900">{label}</span>
+                  <span data-explain="" className="block text-micro text-ink-400">{t(item.description, item.hint)}</span>
+                </span>
+                <span aria-hidden="true" className={cn('flex h-6 w-10 shrink-0 items-center rounded-full transition-colors', enabled ? 'bg-accent-600' : 'bg-ink-300/60')}>
+                  <span className={cn('h-5 w-5 rounded-full bg-white transition-transform', enabled ? 'translate-x-[18px]' : 'translate-x-[2px]')} />
+                </span>
+              </button>
+            );
+          })}
+        </Group>
+
+        <Group title={t('外观与编辑', 'Appearance & Editor')}>
           <div className="px-3.5 py-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-body text-ink-800">{t('外观主题', 'Theme')}</span>
@@ -1304,19 +1322,21 @@ export function SettingsPage() {
             'Disabled modules hide their UI entries without deleting any cards or templates.',
           )}
         >
-          <SettingsRow
-            icon="layers"
-            title={t('管理日记与笔记模板', 'Daily Note & Templates')}
-            hint={t('配置每日日记模板、会议纪要与论文精读模板', 'Customize daily note and reusable templates')}
-            onClick={() => {
-              actions.closeSettings();
-              window.dispatchEvent(
-                new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                  detail: { mode: 'create', libraryId: view.currentVaultId },
-                }),
-              );
-            }}
-          />
+          {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+            <SettingsRow
+              icon="layers"
+              title={t('管理日记与笔记模板', 'Daily Note & Templates')}
+              hint={t('配置每日日记模板、会议纪要与论文精读模板', 'Customize daily note and reusable templates')}
+              onClick={() => {
+                actions.closeSettings();
+                window.dispatchEvent(
+                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                    detail: { mode: 'create', libraryId: view.currentVaultId },
+                  }),
+                );
+              }}
+            />
+          ) : null}
 
           <div className="flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
@@ -1505,7 +1525,7 @@ export function SettingsPage() {
             </button>
           </div>
 
-          {CORE_MODULES.map((mod) => {
+          {CORE_MODULES.filter(mod => mod.category !== 'shortcut').map((mod) => {
             const enabled = isModuleEnabled(state.db.prefs, mod.id);
             const iconName: IconName =
               mod.id === 'custom_card_studio'

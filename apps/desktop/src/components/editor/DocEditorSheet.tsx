@@ -13,6 +13,7 @@
  *   键盘按钮负责开合键盘；内容区按 dock 实际高度留出底部空间。
  */
 
+import { isModuleEnabled } from '@lumir/core/domain/modules';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
@@ -3829,39 +3830,43 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
             <Icon name="clock" className="h-3.5 w-3.5 text-ink-400" />
             <span>版本历史与对比…</span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setDocMoreOpen(false);
-              window.dispatchEvent(
-                new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                  detail: { mode: 'insert', targetCardId: cardId, libraryId: card.libraryId, folderId: card.folderId ?? null },
-                }),
-              );
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-          >
-            <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
-            <span>插入笔记模板…</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setDocMoreOpen(false);
-              saveRef.current();
-              window.dispatchEvent(
-                new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                  detail: { saveFromCardId: cardId },
-                }),
-              );
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-          >
-            <Icon name="file" className="h-3.5 w-3.5 text-ink-400" />
-            <span>存为自定义模板…</span>
-          </button>
+          {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setDocMoreOpen(false);
+                  window.dispatchEvent(
+                    new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                      detail: { mode: 'insert', targetCardId: cardId, libraryId: card.libraryId, folderId: card.folderId ?? null },
+                    }),
+                  );
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+              >
+                <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
+                <span>插入笔记模板…</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setDocMoreOpen(false);
+                  saveRef.current();
+                  window.dispatchEvent(
+                    new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                      detail: { saveFromCardId: cardId },
+                    }),
+                  );
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+              >
+                <Icon name="file" className="h-3.5 w-3.5 text-ink-400" />
+                <span>存为自定义模板…</span>
+              </button>
+            </>
+          ) : null}
           <button
             type="button"
             role="menuitem"

@@ -328,7 +328,7 @@ export type WorkspaceRoute =
   | { kind: 'calendar'; libraryId?: string | null }
   | { kind: 'module'; moduleId: CoreModuleId };
 
-/** 最近访问记录项（供起始页 4 格卡片与 ⌘K 快速回访） */
+/** 最近访问记录项（供起始页最近访问与 ⌘K 快速回访） */
 export interface RecentVisitItem {
   kind: 'doc' | 'view';
   id: string;
@@ -1591,6 +1591,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (lastSavedRef.current === state.db) return;
     const delayMs = pendingSaveDelayRef.current ?? 140;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    // 界面开关是离散操作，直接入库以便用户切换后立即关闭页面。
+    if (lastSavedRef.current?.prefs.modules !== state.db.prefs.modules) {
+      saveTimerRef.current = null;
+      pendingSaveDelayRef.current = null;
+      void persist(state.db);
+      return;
+    }
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       pendingSaveDelayRef.current = null;
@@ -1820,7 +1827,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
       setCaptureText('');
       // 书写面开着时，反馈由它自己给（按钮旁的对勾 +「已记下」）；
       // 不再从底部弹一条会被遮罩盖住的 Toast，避免"点了没反应"的错觉。
-      if (current.ui.captureSheetOpen) return;
+      if (current.ui.captureSheetOpen || current.ui.route.kind === 'start') return;
       const todayAfter = selectTodayCount(nextDb);
       const library = selectLibrary(nextDb, libraryId);
       issueToast(
@@ -5856,7 +5863,7 @@ function formatQuickCaptureMarkdown(raw: string): string {
           desktopTrashView: false,
         });
       }
-      if (manifest) {
+      if (manifest && manifest.category !== 'shortcut') {
         issueToast(
           enabled
             ? `已开启「${manifest.name}」`

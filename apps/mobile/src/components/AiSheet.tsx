@@ -10,6 +10,7 @@
  * - 强溯源问答：AI 阅读过的卡片全部透明列出，回答里的 `[[card:id]]` 渲染为可点跳转胶囊。
  */
 
+import { isModuleEnabled } from '@lumir/core/domain/modules';
 import {
   useCallback,
   useEffect,
@@ -3369,22 +3370,24 @@ export function AiSheet({ embedded = false }: AiSheetProps = {}) {
 
   const headerActions = (
     <div className="flex shrink-0 items-center gap-1">
-      <button
-        type="button"
-        onClick={() =>
-          window.dispatchEvent(
-            new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-              detail: { libraryId: null },
-            }),
-          )
-        }
-        title="AI 知识园丁"
-        aria-label="AI 知识园丁"
-        className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-accent-600 transition-colors hover:bg-accent-50 hover:text-accent-700"
-      >
-        <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
-        <span className="hidden min-[380px]:inline">园丁</span>
-      </button>
+      {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
+        <button
+          type="button"
+          onClick={() =>
+            window.dispatchEvent(
+              new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
+                detail: { libraryId: null },
+              }),
+            )
+          }
+          title="AI 知识园丁"
+          aria-label="AI 知识园丁"
+          className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-accent-600 transition-colors hover:bg-accent-50 hover:text-accent-700"
+        >
+          <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden min-[380px]:inline">园丁</span>
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={() => setHistoryOpen((prev) => !prev)}

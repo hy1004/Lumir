@@ -17,6 +17,7 @@
  * 外壳只负责装配与布局，不维护第二份导航状态。
  */
 
+import { isModuleEnabled } from '@lumir/core/domain/modules';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Capacitor, SystemBars, SystemBarsStyle, registerPlugin } from '@capacitor/core';
 
@@ -596,9 +597,9 @@ function AppFrame() {
           <CustomCardStudioView />
         </Suspense>
       ) : null}
-      <NoteTemplateModal />
-      <WebClipperModal />
-      <KnowledgeGardenerModal />
+      {isModuleEnabled(state.db.prefs, 'note_templates') ? <NoteTemplateModal /> : null}
+      {isModuleEnabled(state.db.prefs, 'web_clipper') ? <WebClipperModal /> : null}
+      {isModuleEnabled(state.db.prefs, 'ai_gardener') ? <KnowledgeGardenerModal /> : null}
       <DocEditorHost mode="full" />
       <Toast />
     </div>

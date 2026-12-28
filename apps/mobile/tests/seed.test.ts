@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildSeedDb, buildStarterDb } from '@/data/seed';
+import { isModuleEnabled } from '@lumir/core/domain/modules';
+import { stripInlineTagsForPreview } from '@lumir/core/domain/richdoc';
 import { checkInvariants } from '@lumir/core/domain/invariants';
 import { normalizeDb } from '@lumir/core/domain/migrate';
 import {
@@ -508,4 +510,17 @@ describe('极简初始工作台（buildStarterDb）', () => {
       expect(card.createdAt).toBeLessThanOrEqual(midnight.getTime());
     }
   });
+});
+
+it('移动端初始工具保留剪藏和模板，新建库默认收起 AI 快捷入口', () => {
+  const { prefs } = normalizeDb(buildStarterDb(NOW));
+  expect(isModuleEnabled(prefs, 'note_templates')).toBe(true);
+  expect(isModuleEnabled(prefs, 'web_clipper')).toBe(true);
+  expect(isModuleEnabled(prefs, 'toolbar_ai')).toBe(false);
+  expect(isModuleEnabled(prefs, 'ai_gardener')).toBe(false);
+});
+
+it('卡片摘要不重复显示标签，保留版本号和正文内的井号', () => {
+  expect(stripInlineTagsForPreview('阅读 #文献 #进度')).toBe('阅读');
+  expect(stripInlineTagsForPreview('C# 与 #v1.1')).toBe('C# 与 #v1.1');
 });

@@ -6,6 +6,7 @@
  * - 未命中或输入问题时支持一键交由 Lumir AI 全库检索作答。
  */
 
+import { isShortcutCommandVisible } from '@lumir/core/domain/modules';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, useCaptureDraft } from '@/app/store';
 import {
@@ -138,7 +139,7 @@ function SearchPaletteInner() {
   }, []);
 
   const commands: QuickCommand[] = useMemo(
-    () => [
+    () => ([
       {
         id: 'cmd-start',
         label: t('前往起始页', 'Go to Home'),
@@ -432,7 +433,7 @@ function SearchPaletteInner() {
         shortcut: modShortcut(','),
         run: () => actions.openSettings(),
       },
-    ],
+    ] satisfies QuickCommand[]).filter(command => isShortcutCommandVisible(db.prefs, command.id)),
     [
       actions,
       lang,

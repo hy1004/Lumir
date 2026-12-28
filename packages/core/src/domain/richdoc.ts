@@ -2049,6 +2049,17 @@ export function appendMarkdownToDoc(doc: RichDoc, markdown: string): RichDoc {
   };
 }
 
+/** 卡片预览时剔除正文行内 #标签（卡片底部已以可点击标签胶囊单独呈现，避免视觉重复；保留 #v1.1 等带小数点版本号）。 */
+export function stripInlineTagsForPreview(text: string): string {
+  return text
+    .replace(
+      /(^|[\s\u3000])#[\p{L}\p{N}_-]+(?=$|[\s\u3000,，。!?！？;；:：、)\]}】]|\.(?![\p{L}\p{N}]))/gu,
+      '$1',
+    )
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 /**
  * 清理卡片/搜索/导图摘要里的原始 Markdown 噪音（表格竖线 `|`、分隔线 `---`、标题 `# `、引用 `>` 等），
  * 让含表格或结构的笔记在卡片流和搜索预览中依然清爽易读；不影响底层文档数据，也保留行内 `#标签`。

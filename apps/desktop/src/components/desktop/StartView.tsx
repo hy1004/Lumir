@@ -1,58 +1,24 @@
-/**
- * Lumir 2.0 · 起始页（Start / Home）
- *
- * 极度安静的启动画布，不做仪表盘或 KPI 堆砌：
- * 1. 极简日期与问候；
- * 2. 核心 C 位：暖纸快速捕捉卡片（支持 #标签 联想、一键切存入库、「⤢ 展开写长文」携带草稿直入沉浸文档页、⌘↵ 无感存入）；
- * 3. 最近访问（4 格清爽卡片，真实随点击动态置顶更新）；
- * 4. 今日记录轻流（写完即刻可见，点击进沉浸文档页，Alt+点击 侧栏预览）。
- */
-
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+/** 起始页优先展示随手记和今天的笔记。最近访问只列出真实打开过、未在下方出现的内容。 */
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useApp, useCaptureDraft } from '@/app/store';
-import {
-  OPEN_NOTE_TEMPLATES_EVENT,
-  OPEN_WEB_CLIPPER_EVENT,
-  type OpenNoteTemplatesDetail,
-  type OpenWebClipperDetail,
-} from '@/app/events';
 import { CardView } from '@/components/cards/CardView';
 import { Icon } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { ViewIcon } from '@/components/views/ViewIcon';
-import { cn } from '@/components/ui';
 import {
   selectCard,
   selectDayActivity,
   selectLibrary,
   selectView,
-  selectVisibleCards,
 } from '@lumir/core/domain/selectors';
-import { UNCATEGORIZED_LIB_ID, VIEW_TYPE_LABELS, cardLabel, type ViewType } from '@lumir/core/domain/types';
+import { UNCATEGORIZED_LIB_ID, cardLabel } from '@lumir/core/domain/types';
 import { useI18n } from '@/i18n';
 import { formatReadableDate, todayKey } from '@lumir/core/lib/date';
 import { MOD_ENTER } from '@lumir/core/lib/platform';
 
-const VIEW_BADGE_TONE: Record<ViewType, string> = {
-  board: 'bg-accent-50 text-accent-600',
-  mindmap: 'bg-jade-50 text-jade-700',
-  kanban: 'bg-amber-50 text-amber-700',
-  pdf: 'bg-rose-50 text-rose-600',
-};
-
-function formatRelative(ts: number): string {
-  const diff = Math.max(0, Date.now() - ts);
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  if (diff < 2 * 86_400_000) return '昨天';
-  const d = new Date(ts);
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
-}
-
 export function StartView() {
   const { state, actions, view } = useApp();
-  const { lang, t, viewType, relativeTime } = useI18n();
+  const { lang, t, relativeTime } = useI18n();
   const { captureText, setCaptureText } = useCaptureDraft();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [destLibId, setDestLibId] = useState<string>(() =>
@@ -66,42 +32,23 @@ export function StartView() {
   const readableToday = formatReadableDate(today, today, lang);
   const todayEntries = useMemo(() => selectDayActivity(state.db, today), [state.db, today]);
 
-  // 最近访问（优先用真实访问记录，不足 4 条时用最近活跃的空间视图与文档补足）
-  const recentCardsAndViews = useMemo(() => {
-    const seen = new Set<string>();
-    const out: Array<{ kind: 'doc' | 'view'; id: string; visitedAt: number }> = [];
+  const recent = useMemo(() => {
+    const shown = new Set(todayEntries.map(entry => 'doc:' + entry.card.id));
+    return state.ui.recentItems.filter(item => {
+      const key = item.kind + ':' + item.id;
+      if (shown.has(key)) return false;
+      shown.add(key);
+      if (item.kind === 'view') return Boolean(selectView(state.db, item.id));
+      const card = selectCard(state.db, item.id);
+      return card && card.triageStatus !== 'trashed';
+    }).slice(0, 4);
+  }, [state.db, state.ui.recentItems, todayEntries]);
 
-    for (const item of state.ui.recentItems) {
-      const key = `${item.kind}:${item.id}`;
-      if (seen.has(key)) continue;
-      if (item.kind === 'view') {
-        if (!selectView(state.db, item.id)) continue;
-      } else {
-        const card = selectCard(state.db, item.id);
-        if (!card || card.triageStatus === 'trashed') continue;
-      }
-      seen.add(key);
-      out.push(item);
-      if (out.length >= 4) return out;
-    }
-
-    // 首次启动无访问历史时，补足最近更新的视图与卡片
-    const fallbackPool: Array<{ kind: 'doc' | 'view'; id: string; visitedAt: number }> = [
-      ...state.db.views.map((v) => ({ kind: 'view' as const, id: v.id, visitedAt: v.updatedAt })),
-      ...selectVisibleCards(state.db)
-        .slice(0, 8)
-        .map((c) => ({ kind: 'doc' as const, id: c.id, visitedAt: c.updatedAt })),
-    ].sort((a, b) => b.visitedAt - a.visitedAt);
-
-    for (const item of fallbackPool) {
-      const key = `${item.kind}:${item.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(item);
-      if (out.length >= 4) break;
-    }
-    return out;
-  }, [state.db, state.ui.recentItems]);
+  useEffect(() => {
+    if (!savedFlash) return;
+    const id = window.setTimeout(() => setSavedFlash(0), 1600);
+    return () => window.clearTimeout(id);
+  }, [savedFlash]);
 
   const effectiveDestId =
     destLibId === UNCATEGORIZED_LIB_ID || selectLibrary(state.db, destLibId)
@@ -133,227 +80,113 @@ export function StartView() {
     <section
       aria-label={t('起始页', 'Start')}
       data-start-view="true"
-      className="@container flex min-h-0 flex-1 flex-col overflow-y-auto bg-paper px-4 py-6 @[520px]:px-6 @[520px]:py-9"
+      className="@container min-h-0 flex-1 overflow-y-auto bg-paper px-5"
     >
-      <div className="mx-auto w-full max-w-[760px] space-y-7 animate-view-in">
-        {/* 1. 安静克制的日期与问候 */}
+      <div className="mx-auto w-full max-w-[720px] space-y-9 pb-12 pt-[clamp(32px,7vh,84px)]">
         <div>
-          <p className="text-[11.5px] font-medium text-ink-400">{readableToday}</p>
-          <h1 className="mt-0.5 text-[22px] font-semibold tracking-[-0.02em] text-ink-950">
-            {t('记下此刻所想', 'Capture what is on your mind')}
-          </h1>
-        </div>
-
-        {/* 2. 核心 C 位：暖纸快速捕捉卡片 */}
-        <div className="rounded-2xl border border-line bg-surface p-4 shadow-hairline transition-colors focus-within:border-accent-400 focus-within:shadow-card">
-          <textarea
-            ref={textareaRef}
-            rows={3}
-            value={captureText}
-            onChange={(e) => setCaptureText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={t(
-              `无感记下想法、摘录或待办…\n敲两句按 ${MOD_ENTER} 存入，想写长文点右下角「展开写长文」直入沉浸文档页`,
-              `Jot down a thought, excerpt, or task…\nPress ${MOD_ENTER} to save, or click "Expand" for the full document editor`,
-            )}
-            aria-label={t('快速记录', 'Quick capture')}
-            className="paper-write w-full resize-none bg-transparent text-[14px] leading-relaxed text-ink-950 outline-none placeholder:text-ink-400"
-          />
-
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-2.5">
-            <label className="inline-flex items-center gap-1.5 text-[11.5px] text-ink-500">
-              <span>{t('存入', 'Save to')}</span>
-              <select
-                value={effectiveDestId}
-                onChange={(e) => setDestLibId(e.target.value)}
-                aria-label={t('选择存入主库', 'Select target library')}
-                className="h-6 cursor-pointer rounded-md border border-line-soft bg-paper-deep px-1.5 text-[11.5px] font-medium text-ink-800 outline-none hover:border-line-strong"
-              >
-                <option value={UNCATEGORIZED_LIB_ID}>{t('📥 收集箱', '📥 Inbox')}</option>
-                {view.userLibraries.map((lib) => (
-                  <option key={lib.id} value={lib.id}>
-                    {lib.icon} {lib.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <div className="flex items-center gap-1.5">
-              {savedFlash > 0 ? (
-                <span
-                  key={savedFlash}
-                  className="animate-check-pop mr-1 inline-flex items-center gap-1 text-[11.5px] font-medium text-jade-700"
+          <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
+            <h1 className="text-[24px] font-semibold tracking-tight text-ink-950">
+              {t('随手记', 'Quick note')}
+            </h1>
+            <time dateTime={today} className="text-[13px] text-ink-500">{readableToday}</time>
+          </div>
+          <div className="rounded-xl border border-line bg-surface p-4 transition-colors focus-within:border-ink-300 @[520px]:px-5 @[520px]:pt-5">
+            <textarea
+              ref={textareaRef}
+              rows={3}
+              value={captureText}
+              onChange={event => setCaptureText(event.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={t('记下想法、摘录或待办…', 'Jot down a thought, quote or task…')}
+              aria-label={t('快速记录', 'Quick capture')}
+              className="paper-write block w-full resize-none bg-transparent text-[16px] leading-7 text-ink-950 outline-none placeholder:text-ink-400"
+            />
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+              <label className="relative inline-flex min-w-0 max-w-[55%] items-center gap-1.5 text-[13px] text-ink-600">
+                <Icon name="folder" className="h-4 w-4 shrink-0 text-ink-400" />
+                <select
+                  value={effectiveDestId}
+                  onChange={event => setDestLibId(event.target.value)}
+                  aria-label={t('选择存入主库', 'Select target library')}
+                  className="h-8 min-w-0 max-w-full cursor-pointer appearance-none truncate rounded bg-transparent pr-5 hover:text-ink-950"
                 >
-                  <Icon name="check" className="h-3 w-3" strokeWidth={2.5} />
-                  {t('已存入', 'Saved')}
+                  <option value={UNCATEGORIZED_LIB_ID}>{t('收集箱', 'Inbox')}</option>
+                  {view.userLibraries.map(lib => <option key={lib.id} value={lib.id}>{lib.title}</option>)}
+                </select>
+                <Icon name="chevronDown" className="pointer-events-none absolute right-0.5 h-3 w-3" />
+              </label>
+              <div className="ml-auto flex items-center gap-2">
+                <span role="status" className="text-[12px] text-jade-700">
+                  {savedFlash ? t('已存入', 'Saved') : null}
                 </span>
-              ) : null}
-
-              <button
-                type="button"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
-                      detail: { libraryId: effectiveDestId, folderId: null },
-                    }),
-                  )
-                }
-                title={t('剪藏网页文章或粘贴 HTML 入库', 'Clip a web page or HTML into your vault')}
-                className="press inline-flex h-[26px] items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
-              >
-                <Icon name="globe" className="h-3 w-3 opacity-75" />
-                <span>{t('剪藏', 'Clip')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                      detail: { mode: 'create', libraryId: effectiveDestId, folderId: null },
-                    }),
-                  )
-                }
-                title={t('选择模板新建结构化笔记', 'Create structured note from template')}
-                className="press inline-flex h-[26px] items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
-              >
-                <Icon name="layers" className="h-3 w-3 opacity-75" />
-                <span>{t('模板', 'Template')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExpandToDoc}
-                title={t('携带当前草稿直接跳转至沉浸式文档编辑页', 'Open draft in full document editor')}
-                className="press inline-flex h-[26px] items-center gap-1 rounded-md px-2.5 text-[11.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.05] hover:text-ink-950"
-              >
-                <Icon name="expand" className="h-3 w-3 opacity-75" />
-                <span>{t('展开写长文', 'Expand')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={!canSend}
-                className="press inline-flex h-[26px] items-center gap-1 rounded-md bg-ink-950 px-3 text-[11.5px] font-medium text-surface transition-opacity hover:opacity-90 disabled:opacity-35"
-              >
-                <span>{t('记下', 'Save')}</span>
-                <span className="font-mono text-[10px] opacity-75">{MOD_ENTER}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={handleExpandToDoc}
+                  title={t('在完整编辑器中继续写', 'Continue in the editor')}
+                  aria-label={t('展开写长文', 'Expand note')}
+                  className="press inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] text-ink-500 hover:bg-paper-deep hover:text-ink-900"
+                >
+                  <Icon name="expand" className="h-3.5 w-3.5" />
+                  <span className="hidden @[420px]:inline">{t('展开写长文', 'Expand')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSubmit}
+                  disabled={!canSend}
+                  title={MOD_ENTER}
+                  className="press inline-flex h-8 items-center gap-2 rounded-lg bg-ink-950 px-3.5 text-[13px] font-medium text-surface transition-opacity hover:opacity-85 disabled:opacity-45"
+                >
+                  {t('记下', 'Save')}
+                  <span className="hidden text-[11px] opacity-80 @[520px]:inline">{MOD_ENTER}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
 
-        {/* 3. 最近访问（4 格清爽卡片，随容器宽度自适应 1/2/4 列） */}
-        {recentCardsAndViews.length > 0 ? (
+        {recent.length > 0 ? (
           <section aria-label={t('最近访问', 'Recent')}>
-            <div className="mb-2.5 flex items-center justify-between">
-              <h2 className="text-[12px] font-semibold tracking-wide text-ink-500">
-                {t('最近访问', 'Recent')}
-              </h2>
-            </div>
-            <div className="grid grid-cols-1 gap-2.5 @[420px]:grid-cols-2 @[720px]:grid-cols-4">
-              {recentCardsAndViews.map((item) => {
-                if (item.kind === 'view') {
-                  const v = selectView(state.db, item.id);
-                  if (!v) return null;
-                  const lib = selectLibrary(state.db, v.libraryId);
-                  return (
-                    <button
-                      key={`view_${v.id}`}
-                      type="button"
-                      onClick={() => actions.openView(v.id)}
-                      className="press group flex flex-col justify-between gap-2.5 rounded-xl border border-line bg-surface p-3 text-left shadow-hairline transition-all hover:border-line-strong hover:shadow-card"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={cn(
-                            'grid h-7 w-7 shrink-0 place-items-center rounded-lg',
-                            VIEW_BADGE_TONE[v.viewType],
-                          )}
-                        >
-                          <ViewIcon viewType={v.viewType} className="h-3.5 w-3.5" />
-                        </span>
-                        <span className="font-mono text-[10.5px] tabular-nums text-ink-400">
-                          {relativeTime(item.visitedAt)}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="truncate text-[13px] font-semibold text-ink-950 group-hover:text-accent-700">
-                          {v.title}
-                        </div>
-                        <div className="mt-0.5 truncate text-[11px] text-ink-400">
-                          {lib && !lib.isSystem ? `${lib.icon} ${lib.title} · ` : ''}
-                          {viewType(v.viewType)}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                }
-
-                const card = selectCard(state.db, item.id);
-                if (!card) return null;
-                const lib = selectLibrary(state.db, card.libraryId);
-                return (
-                  <button
-                    key={`doc_${card.id}`}
-                    type="button"
-                    onClick={(event) => {
-                      if (event.altKey) {
-                        actions.openEditor(card.id, 'peek');
-                      } else {
-                        actions.openEditor(card.id, 'full');
-                      }
-                    }}
-                    className="press group flex flex-col justify-between gap-2.5 rounded-xl border border-line bg-surface p-3 text-left shadow-hairline transition-all hover:border-line-strong hover:shadow-card"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-paper-deep text-ink-500">
-                        <Icon
-                          name={card.cardType === 'interactive' ? 'calculator' : 'file'}
-                          className="h-3.5 w-3.5"
-                        />
-                      </span>
-                      <span className="font-mono text-[10.5px] tabular-nums text-ink-400">
-                        {relativeTime(item.visitedAt)}
-                      </span>
-                    </div>
-                    <div className="min-w-0">
-                      <div className="truncate text-[13px] font-semibold text-ink-950 group-hover:text-accent-700">
-                        {renderMathPlainText(cardLabel(card), `start_rc_${card.id}`)}
-                      </div>
-                      <div className="mt-0.5 truncate text-[11px] text-ink-400">
-                        {lib && !lib.isSystem ? `${lib.icon} ${lib.title}` : t('📥 收集箱', '📥 Inbox')}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            <h2 className="mb-2 text-[13px] font-medium text-ink-500">{t('最近访问', 'Recent')}</h2>
+            {recent.map(item => {
+              const space = item.kind === 'view' ? selectView(state.db, item.id) : null;
+              const card = item.kind === 'doc' ? selectCard(state.db, item.id) : null;
+              if (!space && !card) return null;
+              return (
+                <button
+                  key={item.kind + item.id}
+                  type="button"
+                  onClick={event => {
+                    if (space) actions.openView(space.id);
+                    else if (card) actions.openEditor(card.id, event.altKey ? 'peek' : 'full');
+                  }}
+                  className="flex h-10 w-full items-center gap-2.5 rounded-md px-1.5 text-left text-[14px] text-ink-800 hover:bg-paper-deep"
+                >
+                  {space ? <ViewIcon viewType={space.viewType} className="h-4 w-4 shrink-0 text-ink-400" /> :
+                    <Icon name="file" className="h-4 w-4 shrink-0 text-ink-400" />}
+                  <span className="min-w-0 flex-1 truncate">
+                    {card ? renderMathPlainText(cardLabel(card), 'recent_' + card.id) : space?.title}
+                  </span>
+                  <span className="shrink-0 text-[12px] text-ink-400">{relativeTime(item.visitedAt)}</span>
+                </button>
+              );
+            })}
           </section>
         ) : null}
 
-        {/* 4. 今日记录轻流 */}
-        <section aria-label={t('今日记录', 'Today')} className="pt-1">
-          <div className="mb-2.5 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <h2 className="text-[12px] font-semibold text-ink-500">{t('今日记录', 'Today')}</h2>
-              <span className="font-mono text-[11px] tabular-nums text-ink-400">
-                {todayEntries.length}
-              </span>
-            </div>
+        <section aria-label={t('今日记录', 'Today')}>
+          <div className="mb-1 flex items-center justify-between border-b border-line pb-3">
+            <h2 className="text-[15px] font-semibold text-ink-900">{t('今日记录', 'Today’s notes')}</h2>
             <button
               type="button"
               onClick={actions.openAllStream}
-              className="press inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] text-ink-400 transition-colors hover:bg-black/[0.04] hover:text-ink-900"
+              className="press inline-flex items-center gap-1 text-[12px] text-ink-500 hover:text-ink-900"
             >
-              <span>{t('全部笔记', 'All Notes')}</span>
-              <Icon name="arrowUpRight" className="h-3 w-3" />
+              {t('全部笔记', 'All notes')}
+              <Icon name="arrowUpRight" className="h-3.5 w-3.5" />
             </button>
           </div>
-
-          {todayEntries.length > 0 ? (
-            <div className="space-y-2">
+          {todayEntries.length ? (
+            <div className="divide-y divide-line-soft">
               {todayEntries.map((entry, idx) => (
                 <CardView
                   key={entry.card.id}
@@ -362,13 +195,12 @@ export function StartView() {
                   contextLibraryId={null}
                   dateMode="time"
                   index={idx}
+                  className="!rounded-md !border-0 !bg-transparent !py-4 !shadow-none hover:!bg-paper-deep/60"
                 />
               ))}
             </div>
           ) : (
-            <div className="rounded-xl border border-dashed border-line bg-surface/50 py-10 text-center text-[12.5px] text-ink-400">
-              {t('今天还没有记录，在上方写下第一条吧', 'No notes today yet — write your first one above')}
-            </div>
+            <p className="py-6 text-[13px] text-ink-400">{t('今天还没有记录', 'No notes yet today')}</p>
           )}
         </section>
       </div>

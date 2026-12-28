@@ -8,15 +8,15 @@
    --------------------------------------------------------------------------- */
 @theme {
   /* 纸面（v10.1 纸墨精度：底纸略暖，让纯白卡片像落在档案纸上的信笺） */
-  --color-paper: #f7f5f0;
-  --color-paper-deep: #f0ede6;
+  --color-paper: #fbfaf8;
+  --color-paper-deep: #f1f0ec;
   --color-sunken: #f3f0e9;
   --color-surface: #ffffff;
   --color-stage: #e7e4dc;
 
   /* 分隔线 */
-  --color-line: #e5e2da;
-  --color-line-soft: #eeebe4;
+  --color-line: #e3e2de;
+  --color-line-soft: #ecebe7;
   --color-line-strong: #d5d0c4;
 
   /* 墨色 */

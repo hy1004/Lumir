@@ -13,6 +13,7 @@
  *   键盘按钮负责开合键盘；内容区按 dock 实际高度留出底部空间。
  */
 
+import { isModuleEnabled } from '@lumir/core/domain/modules';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { zh } from '@blocknote/core/locales';
@@ -3620,48 +3621,52 @@ export function DocEditorSheet({ cardId, peek = false }: DocEditorSheetProps) {
                           <Icon name="clock" className="h-4 w-4 text-ink-500" />
                           <span className="min-w-0 flex-1">版本历史与差异恢复</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditorSheet(null);
-                            saveRef.current();
-                            window.dispatchEvent(
-                              new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                                detail: {
-                                  mode: 'insert',
-                                  targetCardId: cardId,
-                                  libraryId: card.libraryId,
-                                  folderId: card.folderId ?? null,
-                                },
-                              }),
-                            );
-                          }}
-                          className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
-                        >
-                          <Icon name="layers" className="h-4 w-4 text-ink-500" />
-                          <span className="min-w-0 flex-1">插入笔记模板</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditorSheet(null);
-                            saveRef.current();
-                            window.dispatchEvent(
-                              new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                                detail: {
-                                  mode: 'create',
-                                  saveFromCardId: cardId,
-                                  libraryId: card.libraryId,
-                                  folderId: card.folderId ?? null,
-                                },
-                              }),
-                            );
-                          }}
-                          className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
-                        >
-                          <Icon name="plus" className="h-4 w-4 text-ink-500" />
-                          <span className="min-w-0 flex-1">将此卡片存为模板</span>
-                        </button>
+                        {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditorSheet(null);
+                                saveRef.current();
+                                window.dispatchEvent(
+                                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                                    detail: {
+                                      mode: 'insert',
+                                      targetCardId: cardId,
+                                      libraryId: card.libraryId,
+                                      folderId: card.folderId ?? null,
+                                    },
+                                  }),
+                                );
+                              }}
+                              className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
+                            >
+                              <Icon name="layers" className="h-4 w-4 text-ink-500" />
+                              <span className="min-w-0 flex-1">插入笔记模板</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditorSheet(null);
+                                saveRef.current();
+                                window.dispatchEvent(
+                                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                                    detail: {
+                                      mode: 'create',
+                                      saveFromCardId: cardId,
+                                      libraryId: card.libraryId,
+                                      folderId: card.folderId ?? null,
+                                    },
+                                  }),
+                                );
+                              }}
+                              className="press flex min-h-[48px] w-full items-center gap-3 px-3.5 text-left text-[13.5px] font-medium text-ink-800 hover:bg-paper-deep/80"
+                            >
+                              <Icon name="plus" className="h-4 w-4 text-ink-500" />
+                              <span className="min-w-0 flex-1">将此卡片存为模板</span>
+                            </button>
+                          </>
+                        ) : null}
                         <button
                           type="button"
                           disabled={flashcardBusy}

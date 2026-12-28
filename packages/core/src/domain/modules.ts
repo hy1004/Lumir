@@ -11,13 +11,17 @@
 import type { Prefs, WidgetType } from './types';
 
 export type CoreModuleId =
+  | 'web_clipper'
+  | 'note_templates'
+  | 'ai_gardener'
+  | 'toolbar_ai'
   | 'custom_card_studio'
   | 'widget_flashcards'
   | 'widget_vram'
   | 'widget_matrix'
   | 'widget_formula';
 
-export type CoreModuleCategory = 'workspace' | 'widget';
+export type CoreModuleCategory = 'workspace' | 'widget' | 'shortcut';
 
 export interface CoreModuleManifest {
   id: CoreModuleId;
@@ -32,7 +36,34 @@ export interface CoreModuleManifest {
   hasWorkspace?: boolean;
 }
 
+/** Preserve existing workspaces. New libraries start without the two optional AI shortcuts. */
+export const STARTER_MODULES = { toolbar_ai: false, ai_gardener: false } as const;
+
+export const SHORTCUT_MODULES = [
+  {
+    id: 'web_clipper', name: '网页剪藏', shortName: '剪藏', english: 'Web clipper',
+    description: '从网址或 HTML 创建笔记', hint: 'Capture a URL or HTML as a note',
+    category: 'shortcut', defaultEnabled: true, command: 'cmd-web-clipper',
+  },
+  {
+    id: 'note_templates', name: '笔记模板', shortName: '模板', english: 'Note templates',
+    description: '新建、插入和管理模板', hint: 'Create, insert and manage templates',
+    category: 'shortcut', defaultEnabled: true, command: 'cmd-note-templates',
+  },
+  {
+    id: 'ai_gardener', name: 'AI 知识园丁', shortName: '知识园丁', english: 'AI knowledge gardener',
+    description: '检查重复笔记、孤立卡片与整理建议', hint: 'Find duplicates and unlinked notes',
+    category: 'shortcut', defaultEnabled: true, command: 'cmd-ai-gardener',
+  },
+  {
+    id: 'toolbar_ai', name: '顶栏 AI 按钮', shortName: '顶栏 AI', english: 'AI toolbar button',
+    description: '仅控制顶栏按钮，其他 AI 入口不受影响', hint: 'Other AI actions stay available',
+    category: 'shortcut', defaultEnabled: true, command: null,
+  },
+] as const;
+
 export const CORE_MODULES: readonly CoreModuleManifest[] = [
+  ...SHORTCUT_MODULES,
   {
     id: 'custom_card_studio',
     name: '自定义卡片工坊',
@@ -154,4 +185,10 @@ export function normalizeModulePrefs(raw: unknown): Record<string, boolean> | un
     }
   }
   return hasEntry ? out : undefined;
+}
+
+/** 控制可选工具的命令入口。原有的侧栏显示偏好只影响导航。 */
+export function isShortcutCommandVisible(prefs: Prefs, command: string): boolean {
+  const shortcut = SHORTCUT_MODULES.find(item => item.command === command);
+  return !shortcut || isModuleEnabled(prefs, shortcut.id);
 }

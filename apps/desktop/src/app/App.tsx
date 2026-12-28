@@ -610,7 +610,7 @@ function DesktopShell() {
           onDragOver={onMainDragOver}
           onDragLeave={onMainDragLeave}
           onDrop={onMainDrop}
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] border border-line/85 bg-paper shadow-workspace"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-line/70 bg-paper"
         >
           <WorkspaceTabBar />
           <DetachedWidget />
@@ -844,9 +844,9 @@ function DesktopShell() {
         </Suspense>
       ) : null}
       <Suspense fallback={null}>
-        <NoteTemplateModal />
-        <KnowledgeGardenerModal />
-        <WebClipperModal />
+        {isModuleEnabled(state.db.prefs, 'note_templates') ? <NoteTemplateModal /> : null}
+        {isModuleEnabled(state.db.prefs, 'ai_gardener') ? <KnowledgeGardenerModal /> : null}
+        {isModuleEnabled(state.db.prefs, 'web_clipper') ? <WebClipperModal /> : null}
       </Suspense>
       <Toast />
     </div>

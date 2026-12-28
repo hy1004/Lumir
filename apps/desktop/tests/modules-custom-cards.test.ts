@@ -11,6 +11,8 @@ import {
 } from '@lumir/core/domain/customCardTemplates';
 import {
   CORE_MODULES,
+  SHORTCUT_MODULES,
+  isShortcutCommandVisible,
   getEnabledModules,
   isModuleEnabled,
   isWidgetModuleEnabled,
@@ -18,7 +20,7 @@ import {
   toggleModuleInPrefs,
 } from '@lumir/core/domain/modules';
 import { normalizeDb } from '@lumir/core/domain/migrate';
-import { buildSeedDb } from '@/data/seed';
+import { buildSeedDb, buildStarterDb } from '@/data/seed';
 import {
   getActiveModuleCommands,
   getActiveSidebarModules,
@@ -178,5 +180,33 @@ describe('自定义卡片模板校验与 JSON 导入导出', () => {
     expect(normalized.prefs.customCardTemplates?.length).toBe(1);
     expect(normalized.prefs.customCardTemplates?.[0].id).toBe('tpl_user_1');
     expect(normalizeCustomCardTemplates([])).toBeUndefined();
+  });
+});
+
+
+describe('快捷工具偏好', () => {
+  it('无覆写的旧库保留既有入口，新库只隐藏两个 AI 快捷入口', () => {
+    const starter = normalizeDb(buildStarterDb());
+    for (const tool of SHORTCUT_MODULES) {
+      expect(isModuleEnabled({}, tool.id)).toBe(true);
+      expect(isModuleEnabled(starter.prefs, tool.id)).toBe(
+        tool.id !== 'toolbar_ai' && tool.id !== 'ai_gardener',
+      );
+    }
+  });
+
+  it.each(SHORTCUT_MODULES)('$name 独立开关并在重载后保留', tool => {
+    const db = buildStarterDb();
+    const prefs = toggleModuleInPrefs({ ...db.prefs, modules: { widget_vram: false } }, tool.id, false);
+    const reloaded = normalizeDb(JSON.parse(JSON.stringify({ ...db, prefs })));
+    expect(isModuleEnabled(reloaded.prefs, tool.id)).toBe(false);
+    expect(isModuleEnabled(reloaded.prefs, 'widget_vram')).toBe(false);
+    expect(reloaded.cards.map(c => c.id)).toEqual(db.cards.map(c => c.id));
+    expect(isShortcutCommandVisible(reloaded.prefs, 'cmd-ai')).toBe(true);
+    if (tool.command) {
+      expect(isShortcutCommandVisible(reloaded.prefs, tool.command)).toBe(false);
+      const enabled = toggleModuleInPrefs(reloaded.prefs, tool.id, true);
+      expect(isShortcutCommandVisible(enabled, tool.command)).toBe(true);
+    }
   });
 });

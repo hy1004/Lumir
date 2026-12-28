@@ -21,9 +21,8 @@ import { cn } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import { selectCard, selectFolderPath, selectLibrary, selectView } from '@lumir/core/domain/selectors';
 import { UNCATEGORIZED_LIB_ID, cardLabel } from '@lumir/core/domain/types';
-import { formatReadableDate, todayKey } from '@lumir/core/lib/date';
 import { isTauriRuntime, modShortcut } from '@lumir/core/lib/platform';
-import { getCoreModule } from '@lumir/core/domain/modules';
+import { isModuleEnabled, getCoreModule } from '@lumir/core/domain/modules';
 import { loadChatThreads } from '@lumir/core/ai';
 import { TOPBAR_CONTEXT_SLOT_ID } from './TopbarSlot';
 
@@ -124,13 +123,8 @@ export function DesktopTopbar() {
   const crumbs = useMemo<CrumbItem[]>(() => {
     const db = state.db;
     switch (route.kind) {
-      case 'start': {
-        const readable = formatReadableDate(todayKey(), todayKey(), lang);
-        return [
-          { key: 'start', label: t('起始页', 'Start'), current: true },
-          { key: 'today', label: readable, muted: true },
-        ];
-      }
+      case 'start':
+        return [{ key: 'start', label: 'Lumir', current: true }];
       case 'inbox':
         return [{ key: 'inbox', label: t('收集箱', 'Inbox'), current: true }];
       case 'all':
@@ -300,7 +294,6 @@ export function DesktopTopbar() {
           title={t('回到起始页', 'Go to Start Page')}
           className={cn(
             'press ml-0.5 mr-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md transition-colors hover:bg-black/[0.06]',
-            route.kind === 'start' && 'bg-black/[0.05]',
           )}
         >
           <BrandMark className="pointer-events-none h-[18px] w-[18px] drop-shadow-[0_1px_2px_rgba(20,23,27,0.18)]" />
@@ -314,13 +307,13 @@ export function DesktopTopbar() {
           title={`${sidebarOpen ? t('收起侧边栏', 'Hide Sidebar') : t('展开侧边栏', 'Show Sidebar')} (${modShortcut('\\')})`}
           className={cn(
             'press grid h-7 w-7 shrink-0 place-items-center rounded-md text-ink-500 transition-colors hover:bg-black/[0.06] hover:text-ink-900',
-            sidebarOpen && 'bg-black/[0.055] text-ink-800',
+            sidebarOpen && 'text-ink-800',
           )}
         >
           <Icon name="sidebar" className="h-[15px] w-[15px]" />
         </button>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className={canGoBack || canGoForward ? 'flex shrink-0 items-center gap-0.5' : 'hidden'}>
           <button
             type="button"
             disabled={!canGoBack}
@@ -412,10 +405,10 @@ export function DesktopTopbar() {
         onClick={actions.openSearch}
         data-desktop-search="true"
         aria-label={`${t('全局搜索', 'Search')} (${modShortcut('K')})`}
-        className="press hidden h-7 w-[150px] shrink-0 items-center gap-2 rounded-lg border border-line/90 bg-surface/85 px-2.5 text-left text-[12px] text-ink-400 shadow-hairline transition-colors hover:border-line-strong hover:bg-surface hover:text-ink-600 md:flex lg:w-[210px] xl:w-[252px]"
+        className="press hidden h-7 shrink-0 items-center gap-2 rounded-md px-2.5 text-[12.5px] text-ink-500 transition-colors hover:bg-paper hover:text-ink-900 md:flex"
       >
         <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-        <span className="min-w-0 flex-1 truncate">{t('搜索或执行命令…', 'Search or command…')}</span>
+        <span className="min-w-0 flex-1 truncate">{t('搜索', 'Search')}</span>
         <kbd className="hidden shrink-0 rounded-[4px] border border-line bg-paper px-1.5 py-[2px] font-mono text-[10px] leading-none text-ink-400 lg:inline">
           {modShortcut('K')}
         </kbd>
@@ -440,7 +433,10 @@ export function DesktopTopbar() {
         <span className="mx-0.5 h-3.5 w-px bg-line-strong/65" aria-hidden="true" />
 
         <div ref={createMenuRef} className="relative flex shrink-0 items-center">
-          <div className="inline-flex h-7 items-center overflow-hidden rounded-md bg-ink-950 text-surface shadow-hairline">
+          <div className={cn(
+            'inline-flex h-7 items-center overflow-hidden rounded-md',
+            route.kind === 'start' ? 'bg-ink-900/[0.065] text-ink-800' : 'bg-ink-950 text-surface',
+          )}>
             <button
               type="button"
               onClick={() => actions.setCaptureSheetOpen(true)}
@@ -452,7 +448,7 @@ export function DesktopTopbar() {
               <Icon name="plus" className="h-3.5 w-3.5" strokeWidth={2.2} />
               <span className="hidden sm:inline">{t('随手记', 'Quick Note')}</span>
             </button>
-            <span className="h-3.5 w-px bg-white/20" aria-hidden="true" />
+            <span className="h-3.5 w-px bg-current/20" aria-hidden="true" />
             <button
               type="button"
               onClick={() => {
@@ -462,7 +458,7 @@ export function DesktopTopbar() {
               aria-label={t('更多新建与导入方式', 'More create and import options')}
               aria-haspopup="menu"
               aria-expanded={createMenuOpen}
-              title={t('新建长文、模板、网页剪藏与导入', 'New note, templates, web clipper & import')}
+              title={t('新建与导入', 'Create and import')}
               className="press grid h-full w-6 place-items-center transition-colors hover:bg-white/12"
             >
               <Icon name="chevronDown" className="h-3 w-3 opacity-85" />
@@ -491,41 +487,45 @@ export function DesktopTopbar() {
                 <Icon name="edit" className="h-3.5 w-3.5 text-ink-400" />
                 <span>{t('新建长文笔记', 'New Long Note')}</span>
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setCreateMenuOpen(false);
-                  const libraryId = route.kind === 'library' ? route.libraryId : undefined;
-                  const folderId = route.kind === 'library' ? (route.folderId ?? null) : null;
-                  window.dispatchEvent(
-                    new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                      detail: { mode: 'create', libraryId, folderId },
-                    }),
-                  );
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-              >
-                <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
-                <span>{t('从模板新建笔记…', 'New from Template…')}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setCreateMenuOpen(false);
-                  const libraryId = route.kind === 'library' ? route.libraryId : undefined;
-                  window.dispatchEvent(
-                    new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
-                      detail: { libraryId },
-                    }),
-                  );
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
-              >
-                <Icon name="globe" className="h-3.5 w-3.5 text-ink-400" />
-                <span>{t('网页剪藏（URL / HTML）…', 'Web Clipper (URL / HTML)…')}</span>
-              </button>
+              {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setCreateMenuOpen(false);
+                    const libraryId = route.kind === 'library' ? route.libraryId : undefined;
+                    const folderId = route.kind === 'library' ? (route.folderId ?? null) : null;
+                    window.dispatchEvent(
+                      new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                        detail: { mode: 'create', libraryId, folderId },
+                      }),
+                    );
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="layers" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>{t('从模板新建笔记…', 'New from Template…')}</span>
+                </button>
+              ) : null}
+              {isModuleEnabled(state.db.prefs, 'web_clipper') ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setCreateMenuOpen(false);
+                    const libraryId = route.kind === 'library' ? route.libraryId : undefined;
+                    window.dispatchEvent(
+                      new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
+                        detail: { libraryId },
+                      }),
+                    );
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-ink-700 hover:bg-paper-deep hover:text-ink-950"
+                >
+                  <Icon name="globe" className="h-3.5 w-3.5 text-ink-400" />
+                  <span>{t('网页剪藏（URL / HTML）…', 'Web Clipper (URL / HTML)…')}</span>
+                </button>
+              ) : null}
               <div className="my-1 h-px bg-line-soft" />
               <button
                 type="button"
@@ -560,7 +560,7 @@ export function DesktopTopbar() {
           ) : null}
         </div>
 
-        {!isAiPage ? (
+        {!isAiPage && isModuleEnabled(state.db.prefs, 'toolbar_ai') ? (
           <button
             type="button"
             onClick={() => {

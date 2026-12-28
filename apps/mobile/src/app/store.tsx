@@ -1460,6 +1460,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!state.ui.hydrated || !repoRef.current) return;
     if (lastSavedRef.current === state.db) return;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    // 界面开关是离散操作，直接入库以便用户切换后立即关闭页面。
+    if (lastSavedRef.current?.prefs.modules !== state.db.prefs.modules) {
+      saveTimerRef.current = null;
+      void persist(state.db);
+      return;
+    }
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       void persist(latestRef.current.db);
@@ -4495,6 +4501,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         patchUi({ customStudioOpen: false });
       }
       const manifest = CORE_MODULES.find((m) => m.id === moduleId);
+      if (manifest?.category === 'shortcut') return;
       const label = manifest?.name ?? moduleId;
       issueToast(enabled ? `已开启「${label}」` : `已关闭「${label}」`);
     },

@@ -36,7 +36,7 @@ import { useApp } from '@/app/store';
 import { RichText } from '@/components/editor/RichText';
 import { Icon, type IconName } from '@/components/Icon';
 import { Chip, cn } from '@/components/ui';
-import { docStats, safeImageSrc } from '@lumir/core/domain/richdoc';
+import { cleanPreviewText, docStats, safeImageSrc, stripInlineTagsForPreview } from '@lumir/core/domain/richdoc';
 import { selectCardLocations, selectCardTags, selectLibrary, selectViewCardItem } from '@lumir/core/domain/selectors';
 import {
   UNCATEGORIZED_LIB_ID,
@@ -143,19 +143,18 @@ function streamPreview(card: Card): { title: string; summary: string; imageUrl: 
   let title = first;
   let rest = lines.slice(1);
 
-  // 首行有自然停顿（冒号 / 句号 / 问号…）才把标题与摘要拆开：
-  // 标题“待整理碎片”，摘要从“DeepSeek-V4…”开始；没有停顿就整行做标题，
-  // 不再从词中间硬切（否则会出现“注意 / 力机制”这种断词）。
-  const sentence = first.match(/^(.{4,30}?)[。！？；;!?：:]\s*/);
-  if (sentence?.[1] && sentence[0].length < first.length) {
-    title = sentence[1];
-    rest = [first.slice(sentence[0].length), ...rest];
+  // 保留显式标题，避免将带冒号的标题切到摘要里。
+  if (card.payload.doc.blocks[0]?.type !== 'heading' && !rest.length && first.length > 24) {
+    const sentence = first.match(/^(.{4,24}?)[。！？；;!?]\s*/);
+    if (sentence?.[1] && sentence[0].length < first.length) {
+      title = sentence[1];
+      rest = [first.slice(sentence[0].length)];
+    }
   }
-
-  const summary = rest.join(' ').replace(/\s+/g, ' ').trim();
+  const summary = stripInlineTagsForPreview(cleanPreviewText(rest.join('\n')));
   const imageUrl = firstImageUrl(card.payload.doc.blocks);
   return {
-    title: title || (imageUrl ? '图片' : '无标题'),
+    title: stripInlineTagsForPreview(title) || title || (imageUrl ? '图片' : '无标题'),
     summary,
     imageUrl,
   };
@@ -731,12 +730,11 @@ export function CardView({
         (noteCard || interactiveCard || onOpen) && variant !== 'board' && 'cursor-pointer',
         isStreamRow
           ? cn(
-              // 桌面日志流卡片：克制的 12px 圆角、纸面落影、悬停显露快捷动作
-              'rounded-xl border bg-surface px-4 py-3 shadow-hairline',
+              'px-1 py-4',
               'transition-[border-color,background-color,box-shadow,padding-left] duration-150',
               selected
-                ? 'border-accent-300 bg-accent-50/55 ring-1 ring-accent-400'
-                : 'border-line-soft/95 hover:border-line-strong hover:shadow-card',
+                ? 'rounded-lg bg-accent-50 ring-1 ring-accent-400'
+                : 'hover:bg-paper-deep/50',
               selectionActive && 'pl-10',
             )
           : cn(
@@ -856,13 +854,13 @@ export function CardView({
                   <Icon name="sparkle" className="h-3.5 w-3.5" />
                 </span>
               ) : null}
-              <h3 className="min-w-0 truncate text-[15px] font-semibold leading-6 tracking-[-0.01em] text-ink-900">
+              <h3 className="min-w-0 truncate text-[16px] font-semibold leading-6 tracking-[-0.01em] text-ink-900">
                 {rowPreview.title}
               </h3>
             </div>
 
             {rowPreview.summary ? (
-              <p className="mt-0.5 truncate text-[12.5px] leading-[19px] text-ink-400">
+              <p className="mt-1 line-clamp-2 break-words text-[14px] leading-[22px] text-ink-500">
                 {rowPreview.summary}
               </p>
             ) : null}
@@ -959,65 +957,59 @@ export function CardView({
               <span
                 data-card-time
                 title={timeTitle(card)}
-                className="ml-auto shrink-0 font-mono text-[10px] tabular-nums text-ink-300"
+                className="shrink-0 text-[11.5px] tabular-nums text-ink-400"
               >
                 {date}
               </span>
 
-              {/* 桌面悬停快捷动作条（侧栏预览 / 置顶 / 归库 / 更多），平时静默不抢正文 */}
-              <div
-                className={cn(
-                  'ml-1 flex shrink-0 items-center gap-0.5 transition-opacity',
-                  menuOpen
-                    ? 'opacity-100'
-                    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-                )}
-              >
-                <button
-                  type="button"
-                  data-card-no-open
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    actions.openEditor(card.id, 'peek');
-                  }}
-                  aria-label="在侧栏预览"
-                  title="侧栏预览（Alt + 点击）"
-                  className="press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
-                >
-                  <Icon name="columns" className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-card-no-open
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    actions.togglePinCard(card.id);
-                  }}
-                  aria-label={isPinned ? '取消置顶' : '置顶卡片'}
-                  title={isPinned ? '取消置顶' : '置顶'}
-                  className={cn(
-                    'press grid h-6 w-6 place-items-center rounded-md transition-colors',
-                    isPinned
-                      ? 'text-amber-600 hover:bg-amber-50'
-                      : 'text-ink-400 hover:bg-black/[0.06] hover:text-ink-800',
-                  )}
-                >
-                  <Icon name="pin" className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-card-no-open
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    actions.openLibraryPopover(card.id, rect.left, rect.bottom + 6);
-                  }}
-                  aria-label="移动主库"
-                  title="切换主库归属"
-                  className="press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
-                >
-                  <Icon name="folderMove" className="h-3.5 w-3.5" />
-                </button>
+              <div className="ml-auto flex shrink-0 items-center">
+                <div className="hidden items-center gap-0.5 pointer-fine:flex pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+                  <button
+                    type="button"
+                    data-card-no-open
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      actions.openEditor(card.id, 'peek');
+                    }}
+                    aria-label="在侧栏预览"
+                    title="侧栏预览（Alt + 点击）"
+                    className="press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
+                  >
+                    <Icon name="columns" className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-card-no-open
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      actions.togglePinCard(card.id);
+                    }}
+                    aria-label={isPinned ? '取消置顶' : '置顶卡片'}
+                    title={isPinned ? '取消置顶' : '置顶'}
+                    className={cn(
+                      'press grid h-6 w-6 place-items-center rounded-md transition-colors',
+                      isPinned
+                        ? 'text-amber-600 hover:bg-amber-50'
+                        : 'text-ink-400 hover:bg-black/[0.06] hover:text-ink-800',
+                    )}
+                  >
+                    <Icon name="pin" className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-card-no-open
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      actions.openLibraryPopover(card.id, rect.left, rect.bottom + 6);
+                    }}
+                    aria-label="移动主库"
+                    title="切换主库归属"
+                    className="press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800"
+                  >
+                    <Icon name="folderMove" className="h-3.5 w-3.5" />
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={toggleMenu}
@@ -1027,11 +1019,11 @@ export function CardView({
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   className={cn(
-                    'press grid h-6 w-6 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800',
+                    'press -my-2 -mr-2 grid h-10 w-10 place-items-center rounded-md text-ink-400 transition-colors hover:bg-black/[0.06] hover:text-ink-800',
                     menuOpen && 'bg-black/[0.06] text-ink-800',
                   )}
                 >
-                  <Icon name="more" className="h-3.5 w-3.5" />
+                  <Icon name="more" className="h-4 w-4" />
                 </button>
               </div>
             </div>

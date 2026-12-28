@@ -54,7 +54,7 @@ export function BottomNav() {
     <nav
       aria-label="主导航"
       data-bottom-nav="true"
-      className="relative z-30 shrink-0 border-t border-line-soft/80 bg-surface/88 pb-safe backdrop-blur-2xl saturate-150"
+      className="relative z-30 shrink-0 border-t border-line-soft/80 bg-paper pb-safe"
     >
       <div className="mx-auto grid min-h-[58px] max-w-lg grid-cols-3 items-stretch px-2">
         {TABS.map(({ tab, zhLabel, enLabel, icon, zhHint, enHint }) => {
@@ -71,16 +71,11 @@ export function BottomNav() {
               data-active={active ? 'true' : 'false'}
               className={cn(
                 'press relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 transition-colors',
-                active ? 'text-ink-900' : 'text-ink-400 hover:text-ink-700',
+                active ? 'text-ink-900' : 'text-ink-500 hover:text-ink-700',
               )}
             >
-              <span
-                className={cn(
-                  'relative grid h-7 w-12 place-items-center rounded-full transition-colors duration-200',
-                  active && 'bg-black/[0.055]',
-                )}
-              >
-                <Icon name={icon} className="h-[21px] w-[21px]" strokeWidth={active ? 2.1 : 1.7} />
+              <span className="relative grid h-7 w-12 place-items-center">
+                <Icon name={icon} className="h-[21px] w-[21px]" strokeWidth={active ? 2.3 : 1.7} />
                 {badge ? (
                   <span
                     aria-hidden="true"

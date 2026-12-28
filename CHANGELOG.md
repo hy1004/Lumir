@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- Simplified desktop Home and grouped optional views in the Tools drawer. The mobile card list now combines folder filters and the view picker in one row.
+- Added switches for Web Clipper, note templates, AI Knowledge Gardener and the AI toolbar button on both platforms. Existing workspaces retain their shortcuts. New workspaces start with the two AI shortcuts hidden.
+
 ### Fixed
 - Preserve edits made during cloud sync and merge independent pin and library changes on the same card.
 - Reject unrecognized backups and damaged remote manifests before replacing data.

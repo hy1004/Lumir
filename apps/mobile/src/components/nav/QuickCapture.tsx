@@ -35,8 +35,8 @@ export function QuickCapture({ visible }: { visible: boolean }) {
         data-visible={visible ? 'true' : 'false'}
         className={cn(
           'press grid h-13 w-13 place-items-center rounded-full',
-          'bg-ink-900 text-white ring-1 ring-white/12',
-          'shadow-[0_12px_28px_-6px_rgba(20,23,27,0.34),0_2px_6px_-1px_rgba(20,23,27,0.16)]',
+          'bg-ink-900 text-surface',
+          'shadow-card',
           'transition-all duration-200 ease-[var(--ease-out-soft)]',
           'hover:bg-ink-800 active:scale-95 active:bg-ink-950',
           visible ? 'pointer-events-auto' : 'pointer-events-none',

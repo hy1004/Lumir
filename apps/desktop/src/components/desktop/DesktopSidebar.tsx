@@ -5,6 +5,7 @@
  * - 底部安静区：可折叠「工具与扩展」抽屉（全局待办 / 日历视图 / 间隔复习 / Lumir AI / 可选扩展）+ 紧凑双键（回收站 · 设置）
  */
 
+import { isModuleEnabled } from '@lumir/core/domain/modules';
 import {
   useEffect,
   useMemo,
@@ -531,24 +532,15 @@ export function DesktopSidebar() {
   const reviewEnabled = state.db.prefs.enableDailyReview === true;
   const graphEnabled = state.db.prefs.enableGraphView === true;
   const hasDailyTools = tasksEnabled || calendarEnabled || flashcardsEnabled || atlasEnabled;
-  const hasSecondaryTools = showAiEntry || true;
   const hasExtensions = reviewEnabled || graphEnabled || activeSidebarModules.length > 0;
-  const hasToolsSection = hasSecondaryTools || hasExtensions;
-  const enabledToolsCount =
-    4 + // 知识体检 / 模板库 / 网页剪藏 / 导入导出
-    Number(showAiEntry) +
-    Number(reviewEnabled) +
-    Number(graphEnabled) +
-    activeSidebarModules.length;
-  const activeToolLabel = isAiPage
-    ? 'Lumir AI'
-    : isMePage
-      ? t('每日复盘', 'Daily Review')
-      : isGraphPage
-        ? t('知识图谱', 'Graph')
-        : activeModuleId
-          ? (activeSidebarModules.find((m) => m.moduleId === activeModuleId)?.label ?? null)
-          : null;
+  const activeToolLabel = isTasksPage ? t('全局待办', 'Tasks')
+    : isCalendarPage ? t('日历视图', 'Calendar')
+    : isFlashcardsPage ? t('间隔复习', 'Review')
+    : isAtlasPage ? t('知识地图', 'Knowledge Atlas')
+    : isAiPage ? 'Lumir AI'
+    : isMePage ? t('每日复盘', 'Daily Review')
+    : isGraphPage ? t('知识图谱', 'Graph')
+    : activeSidebarModules.find(m => m.moduleId === activeModuleId)?.label;
   const isTrashSettingsActive = state.ui.settingsOpen && state.ui.settingsSection === 'trash';
   const isGeneralSettingsActive = state.ui.settingsOpen && state.ui.settingsSection !== 'trash';
 
@@ -1123,22 +1115,22 @@ export function DesktopSidebar() {
       <nav
         aria-label={t('核心导航', 'Core Navigation')}
         data-sidebar-core-nav="true"
-        className="flex shrink-0 flex-col gap-0.5 border-b border-line-soft/80 px-2 pb-2 pt-1.5"
+        className="flex shrink-0 flex-col gap-0.5 px-3 pb-4 pt-3"
       >
         <button
           type="button"
           onClick={actions.openStartPage}
           aria-current={isStartPage ? 'page' : undefined}
           className={cn(
-            'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+            'press flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] transition-colors',
             isStartPage
-              ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+              ? 'bg-ink-900/[0.065] font-semibold text-ink-950'
               : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
           )}
         >
           <Icon
             name="compass"
-            className={cn('h-3.5 w-3.5 shrink-0', isStartPage ? 'text-ink-900' : 'text-ink-400')}
+            className={cn('h-4 w-4 shrink-0', isStartPage ? 'text-ink-900' : 'text-ink-400')}
           />
           <span className="min-w-0 flex-1 truncate">{t('起始页', 'Home')}</span>
         </button>
@@ -1148,16 +1140,16 @@ export function DesktopSidebar() {
           onClick={actions.openInbox}
           aria-current={isInbox ? 'page' : undefined}
           className={cn(
-            'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+            'press flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] transition-colors',
             isInbox
-              ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+              ? 'bg-ink-900/[0.065] font-semibold text-ink-950'
               : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
           )}
         >
           <Icon
             name="inbox"
             className={cn(
-              'h-3.5 w-3.5 shrink-0',
+              'h-4 w-4 shrink-0',
               isInbox || view.inboxCount > 0 ? 'text-amber-600' : 'text-ink-400',
             )}
           />
@@ -1173,9 +1165,9 @@ export function DesktopSidebar() {
           type="button"
           onClick={() => actions.openDailyNote()}
           title={`${t('打开或新建今日日记', 'Open or create today’s daily note')} (Alt+D)`}
-          className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
+          className="press flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
         >
-          <Icon name="calendar" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+          <Icon name="calendar" className="h-4 w-4 shrink-0 text-ink-400" />
           <span className="min-w-0 flex-1 truncate">{t('今日日记', 'Daily Note')}</span>
         </button>
 
@@ -1184,121 +1176,24 @@ export function DesktopSidebar() {
           onClick={actions.openAllStream}
           aria-current={isAllStream ? 'page' : undefined}
           className={cn(
-            'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+            'press flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] transition-colors',
             isAllStream
-              ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+              ? 'bg-ink-900/[0.065] font-semibold text-ink-950'
               : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
           )}
         >
           <Icon
             name="stream"
-            className={cn('h-3.5 w-3.5 shrink-0', isAllStream ? 'text-ink-900' : 'text-ink-400')}
+            className={cn('h-4 w-4 shrink-0', isAllStream ? 'text-ink-900' : 'text-ink-400')}
           />
           <span className="min-w-0 flex-1 truncate">{t('全部笔记', 'All Notes')}</span>
           <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{totalCards}</span>
         </button>
 
-        {hasDailyTools ? (
-          <div
-            data-sidebar-daily-tools="true"
-            className="mt-1.5 flex flex-col gap-0.5 border-t border-line-soft/75 pt-1.5"
-          >
-            {tasksEnabled ? (
-              <button
-                type="button"
-                onClick={() => actions.openTasksHub()}
-                aria-current={isTasksPage ? 'page' : undefined}
-                className={cn(
-                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                  isTasksPage
-                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                )}
-              >
-                <Icon
-                  name="todo"
-                  className={cn('h-3.5 w-3.5 shrink-0', isTasksPage ? 'text-accent-600' : 'text-ink-400')}
-                />
-                <span className="min-w-0 flex-1 truncate">{t('全局待办', 'Tasks')}</span>
-                {openTasksCount > 0 ? (
-                  <span className="rounded-[4px] bg-accent-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-accent-700">
-                    {openTasksCount}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
-
-            {calendarEnabled ? (
-              <button
-                type="button"
-                onClick={() => actions.openCalendarView()}
-                aria-current={isCalendarPage ? 'page' : undefined}
-                className={cn(
-                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                  isCalendarPage
-                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                )}
-              >
-                <Icon
-                  name="clock"
-                  className={cn('h-3.5 w-3.5 shrink-0', isCalendarPage ? 'text-jade-600' : 'text-ink-400')}
-                />
-                <span className="min-w-0 flex-1 truncate">{t('日历视图', 'Calendar')}</span>
-              </button>
-            ) : null}
-
-            {flashcardsEnabled ? (
-              <button
-                type="button"
-                onClick={() => actions.openFlashcardsReview()}
-                aria-current={isFlashcardsPage ? 'page' : undefined}
-                className={cn(
-                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                  isFlashcardsPage
-                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                )}
-              >
-                <Icon
-                  name="flip"
-                  className={cn('h-3.5 w-3.5 shrink-0', isFlashcardsPage ? 'text-jade-600' : 'text-ink-400')}
-                />
-                <span className="min-w-0 flex-1 truncate">{t('间隔复习', 'Flashcards')}</span>
-                {dueFlashcardsCount > 0 ? (
-                  <span className="rounded-[4px] bg-jade-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-jade-700">
-                    {dueFlashcardsCount}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
-
-            {atlasEnabled ? (
-              <button
-                type="button"
-                onClick={() => actions.openKnowledgeAtlas()}
-                aria-current={isAtlasPage ? 'page' : undefined}
-                data-sidebar-atlas="true"
-                className={cn(
-                  'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                  isAtlasPage
-                    ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                    : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                )}
-              >
-                <Icon
-                  name="map"
-                  className={cn('h-3.5 w-3.5 shrink-0', isAtlasPage ? 'text-accent-600' : 'text-ink-400')}
-                />
-                <span className="min-w-0 flex-1 truncate">{t('知识地图', 'Knowledge Atlas')}</span>
-              </button>
-            ) : null}
-          </div>
-        ) : null}
       </nav>
 
       {/* 区块 B：中部弹性滚动区（主库多层树 + 可折叠嵌套标签树） */}
-      <div className="min-h-0 flex-1 overflow-y-auto border-t border-line-soft/80 px-2.5 pb-3 pt-2.5">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-1.5">
         {/* 主库空间树标题与 3 键工具（过滤树 / 全部折展 / 新建主库） */}
         <div
           className="mb-1.5 flex items-center justify-between gap-1 px-2"
@@ -1750,74 +1645,166 @@ export function DesktopSidebar() {
         {!focusedTarget && showTagTree ? <TagTreePanel /> : null}
       </div>
 
-      {/* 区块 C：底部安静工具区（可折叠「更多工具」抽屉 + 紧凑双键：回收站 · 设置） */}
-      <div className="flex shrink-0 flex-col border-t border-line-soft/85 px-2 py-2">
-        {hasToolsSection ? (
-          <div className="flex flex-col">
-            <button
-              type="button"
-              onClick={() => setToolsOpen((prev) => !prev)}
-              aria-expanded={toolsOpen}
-              data-sidebar-tools-toggle="true"
-              className={cn(
-                'press flex h-7 w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-[11.5px] transition-colors hover:bg-black/[0.045]',
-                !toolsOpen && activeToolLabel
-                  ? 'bg-surface/80 font-medium text-ink-900 shadow-hairline'
-                  : 'font-semibold text-ink-500 hover:text-ink-900',
-              )}
-            >
-              <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                <Icon
-                  name="chevronRight"
-                  className={cn(
-                    'h-3 w-3 shrink-0 text-ink-400 transition-transform duration-150',
-                    toolsOpen && 'rotate-90',
-                  )}
-                  strokeWidth={2.2}
-                />
-                <span className="shrink-0 whitespace-nowrap">{t('更多工具', 'More Tools')}</span>
-                {!toolsOpen && activeToolLabel ? (
-                  <span className="inline-flex min-w-0 items-center gap-1 rounded-[4px] bg-accent-50 px-1.5 py-[1px] text-[10.5px] font-medium text-accent-700">
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-500" aria-hidden="true" />
-                    <span className="truncate">{activeToolLabel}</span>
-                  </span>
-                ) : null}
-              </span>
-              {!toolsOpen ? (
-                <span className="shrink-0 font-mono text-[10px] font-normal tabular-nums text-ink-400">
-                  {enabledToolsCount}
+      {/* 区块 C：底部安静工具区（可折叠「工具」抽屉 + 紧凑双键：回收站 · 设置） */}
+      <div className="flex shrink-0 flex-col border-t border-line-soft/85 px-3 py-2">
+        <div className="flex flex-col">
+          <button
+            type="button"
+            onClick={() => setToolsOpen((prev) => !prev)}
+            aria-expanded={toolsOpen}
+            data-sidebar-tools-toggle="true"
+            className={cn(
+              'press flex h-7 w-full items-center justify-between gap-1.5 rounded-md px-2 text-left text-[11.5px] transition-colors hover:bg-black/[0.045]',
+              !toolsOpen && activeToolLabel
+                ? 'bg-surface/80 font-medium text-ink-900 shadow-hairline'
+                : 'font-semibold text-ink-500 hover:text-ink-900',
+            )}
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <Icon
+                name="chevronRight"
+                className={cn(
+                  'h-3 w-3 shrink-0 text-ink-400 transition-transform duration-150',
+                  toolsOpen && 'rotate-90',
+                )}
+                strokeWidth={2.2}
+              />
+              <span className="shrink-0 whitespace-nowrap">{t('工具', 'Tools')}</span>
+              {!toolsOpen && activeToolLabel ? (
+                <span className="inline-flex min-w-0 items-center gap-1 rounded-[4px] bg-accent-50 px-1.5 py-[1px] text-[10.5px] font-medium text-accent-700">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-500" aria-hidden="true" />
+                  <span className="truncate">{activeToolLabel}</span>
                 </span>
               ) : null}
-            </button>
+            </span>
+          </button>
 
-            {toolsOpen ? (
-              <div
-                data-sidebar-tools-list="true"
-                className="mt-1 flex max-h-[38vh] flex-col gap-0.5 overflow-y-auto pr-0.5"
-              >
-                {showAiEntry ? (
-                  <button
-                    type="button"
-                    onClick={() => actions.openAiWorkbench()}
-                    aria-current={isAiPage ? 'page' : undefined}
-                    className={cn(
-                      'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                      isAiPage
-                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                        : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                    )}
-                  >
-                    <Icon
-                      name="sparkles"
-                      className={cn('h-3.5 w-3.5 shrink-0', isAiPage ? 'text-accent-600' : 'text-ink-400')}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{t('Lumir AI 工作台', 'Lumir AI Workbench')}</span>
-                    {aiThreadCount > 0 ? (
-                      <span className="font-mono text-[10px] tabular-nums text-ink-400">{aiThreadCount}</span>
-                    ) : null}
-                  </button>
-                ) : null}
+          {toolsOpen ? (
+            <div
+              data-sidebar-tools-list="true"
+              className="mt-1 flex max-h-[min(42vh,340px)] [&>button]:shrink-0 flex-col gap-0.5 overflow-y-auto pr-0.5"
+            >
+              {hasDailyTools ? (
+                <div
+                  data-sidebar-daily-tools="true"
+                  className="mb-1 flex shrink-0 flex-col gap-0.5 border-b border-line-soft pb-1"
+                >
+                  {tasksEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => actions.openTasksHub()}
+                      aria-current={isTasksPage ? 'page' : undefined}
+                      className={cn(
+                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                        isTasksPage
+                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                      )}
+                    >
+                      <Icon
+                        name="todo"
+                        className={cn('h-3.5 w-3.5 shrink-0', isTasksPage ? 'text-accent-600' : 'text-ink-400')}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{t('全局待办', 'Tasks')}</span>
+                      {openTasksCount > 0 ? (
+                        <span className="rounded-[4px] bg-accent-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-accent-700">
+                          {openTasksCount}
+                        </span>
+                      ) : null}
+                    </button>
+                  ) : null}
 
+                  {calendarEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => actions.openCalendarView()}
+                      aria-current={isCalendarPage ? 'page' : undefined}
+                      className={cn(
+                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                        isCalendarPage
+                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                      )}
+                    >
+                      <Icon
+                        name="clock"
+                        className={cn('h-3.5 w-3.5 shrink-0', isCalendarPage ? 'text-jade-600' : 'text-ink-400')}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{t('日历视图', 'Calendar')}</span>
+                    </button>
+                  ) : null}
+
+                  {flashcardsEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => actions.openFlashcardsReview()}
+                      aria-current={isFlashcardsPage ? 'page' : undefined}
+                      className={cn(
+                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                        isFlashcardsPage
+                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                      )}
+                    >
+                      <Icon
+                        name="flip"
+                        className={cn('h-3.5 w-3.5 shrink-0', isFlashcardsPage ? 'text-jade-600' : 'text-ink-400')}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{t('间隔复习', 'Flashcards')}</span>
+                      {dueFlashcardsCount > 0 ? (
+                        <span className="rounded-[4px] bg-jade-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-jade-700">
+                          {dueFlashcardsCount}
+                        </span>
+                      ) : null}
+                    </button>
+                  ) : null}
+
+                  {atlasEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => actions.openKnowledgeAtlas()}
+                      aria-current={isAtlasPage ? 'page' : undefined}
+                      data-sidebar-atlas="true"
+                      className={cn(
+                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                        isAtlasPage
+                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                      )}
+                    >
+                      <Icon
+                        name="map"
+                        className={cn('h-3.5 w-3.5 shrink-0', isAtlasPage ? 'text-accent-600' : 'text-ink-400')}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{t('知识地图', 'Knowledge Atlas')}</span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {showAiEntry ? (
+                <button
+                  type="button"
+                  onClick={() => actions.openAiWorkbench()}
+                  aria-current={isAiPage ? 'page' : undefined}
+                  className={cn(
+                    'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                    isAiPage
+                      ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                      : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                  )}
+                >
+                  <Icon
+                    name="sparkles"
+                    className={cn('h-3.5 w-3.5 shrink-0', isAiPage ? 'text-accent-600' : 'text-ink-400')}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{t('Lumir AI 工作台', 'Lumir AI Workbench')}</span>
+                  {aiThreadCount > 0 ? (
+                    <span className="font-mono text-[10px] tabular-nums text-ink-400">{aiThreadCount}</span>
+                  ) : null}
+                </button>
+              ) : null}
+
+              {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1831,9 +1818,11 @@ export function DesktopSidebar() {
                   className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
                 >
                   <Icon name="sparkle" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-                  <span className="min-w-0 flex-1 truncate">{t('AI 知识体检', 'Knowledge Gardener')}</span>
+                  <span className="min-w-0 flex-1 truncate">{t('AI 知识园丁', 'Knowledge Gardener')}</span>
                 </button>
+              ) : null}
 
+              {isModuleEnabled(state.db.prefs, 'note_templates') ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1850,7 +1839,9 @@ export function DesktopSidebar() {
                   <Icon name="layers" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
                   <span className="min-w-0 flex-1 truncate">{t('文档模板库', 'Templates')}</span>
                 </button>
+              ) : null}
 
+              {isModuleEnabled(state.db.prefs, 'web_clipper') ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1866,106 +1857,103 @@ export function DesktopSidebar() {
                   <Icon name="globe" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
                   <span className="min-w-0 flex-1 truncate">{t('网页剪藏', 'Web Clipper')}</span>
                 </button>
+              ) : null}
 
+              <button
+                type="button"
+                onClick={() => actions.openShare({})}
+                className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
+              >
+                <Icon name="share" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
+                <span className="min-w-0 flex-1 truncate">{t('导入 / 导出中心', 'Import / Export')}</span>
+              </button>
+
+              {hasExtensions ? (
+                <div className="my-1 h-px bg-line-soft/75" aria-hidden="true" />
+              ) : null}
+
+              {reviewEnabled ? (
                 <button
                   type="button"
-                  onClick={() => actions.openShare({})}
-                  className="press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] font-medium text-ink-600 transition-colors hover:bg-black/[0.045] hover:text-ink-950"
+                  onClick={() => actions.setActiveTab('me')}
+                  aria-current={isMePage ? 'page' : undefined}
+                  className={cn(
+                    'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                    isMePage
+                      ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                      : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                  )}
                 >
-                  <Icon name="share" className="h-3.5 w-3.5 shrink-0 text-ink-400" />
-                  <span className="min-w-0 flex-1 truncate">{t('导入 / 导出中心', 'Import / Export')}</span>
+                  <Icon
+                    name="calendar"
+                    className={cn('h-3.5 w-3.5 shrink-0', isMePage ? 'text-ink-900' : 'text-ink-400')}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{t('每日复盘', 'Daily Review')}</span>
+                  {todayCount > 0 ? (
+                    <span className="font-mono text-[10.5px] tabular-nums text-jade-700">+{todayCount}</span>
+                  ) : null}
                 </button>
+              ) : null}
 
-                {hasSecondaryTools && hasExtensions ? (
-                  <div className="my-1 h-px bg-line-soft/75" aria-hidden="true" />
-                ) : null}
+              {graphEnabled ? (
+                <button
+                  type="button"
+                  onClick={() => actions.openGraphView()}
+                  aria-current={isGraphPage ? 'page' : undefined}
+                  className={cn(
+                    'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
+                    isGraphPage
+                      ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
+                      : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
+                  )}
+                >
+                  <Icon
+                    name="graph"
+                    className={cn('h-3.5 w-3.5 shrink-0', isGraphPage ? 'text-accent-600' : 'text-ink-400')}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{t('知识图谱', 'Knowledge Graph')}</span>
+                </button>
+              ) : null}
 
-                {reviewEnabled ? (
+              {activeSidebarModules.map((mod) => {
+                const active = activeModuleId === mod.moduleId;
+                const badge = mod.badge?.(state.db);
+                return (
                   <button
+                    key={mod.moduleId}
                     type="button"
-                    onClick={() => actions.setActiveTab('me')}
-                    aria-current={isMePage ? 'page' : undefined}
+                    onClick={() => actions.openModuleView(mod.moduleId)}
+                    aria-current={active ? 'page' : undefined}
+                    data-sidebar-module={mod.moduleId}
                     className={cn(
                       'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                      isMePage
+                      active
                         ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
                         : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
                     )}
                   >
                     <Icon
-                      name="calendar"
-                      className={cn('h-3.5 w-3.5 shrink-0', isMePage ? 'text-ink-900' : 'text-ink-400')}
+                      name={mod.icon}
+                      className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-accent-600' : 'text-ink-400')}
                     />
-                    <span className="min-w-0 flex-1 truncate">{t('每日复盘', 'Daily Review')}</span>
-                    {todayCount > 0 ? (
-                      <span className="font-mono text-[10.5px] tabular-nums text-jade-700">+{todayCount}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {mod.moduleId === 'custom_card_studio'
+                        ? t('自定义卡片工坊', 'Custom Card Studio')
+                        : mod.label}
+                    </span>
+                    {badge !== null && badge !== undefined ? (
+                      <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{badge}</span>
                     ) : null}
                   </button>
-                ) : null}
-
-                {graphEnabled ? (
-                  <button
-                    type="button"
-                    onClick={() => actions.openGraphView()}
-                    aria-current={isGraphPage ? 'page' : undefined}
-                    className={cn(
-                      'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                      isGraphPage
-                        ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                        : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                    )}
-                  >
-                    <Icon
-                      name="graph"
-                      className={cn('h-3.5 w-3.5 shrink-0', isGraphPage ? 'text-accent-600' : 'text-ink-400')}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{t('知识图谱', 'Knowledge Graph')}</span>
-                  </button>
-                ) : null}
-
-                {activeSidebarModules.map((mod) => {
-                  const active = activeModuleId === mod.moduleId;
-                  const badge = mod.badge?.(state.db);
-                  return (
-                    <button
-                      key={mod.moduleId}
-                      type="button"
-                      onClick={() => actions.openModuleView(mod.moduleId)}
-                      aria-current={active ? 'page' : undefined}
-                      data-sidebar-module={mod.moduleId}
-                      className={cn(
-                        'press flex h-7 items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors',
-                        active
-                          ? 'bg-surface font-semibold text-ink-950 shadow-hairline'
-                          : 'font-medium text-ink-600 hover:bg-black/[0.045] hover:text-ink-950',
-                      )}
-                    >
-                      <Icon
-                        name={mod.icon}
-                        className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-accent-600' : 'text-ink-400')}
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        {mod.moduleId === 'custom_card_studio'
-                          ? t('自定义卡片工坊', 'Custom Card Studio')
-                          : mod.label}
-                      </span>
-                      {badge !== null && badge !== undefined ? (
-                        <span className="font-mono text-[10.5px] tabular-nums text-ink-400">{badge}</span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
 
         {/* 最底行紧凑双键：回收站 · 设置 */}
         <div
-          className={cn(
-            'flex items-center gap-1',
-            hasToolsSection && 'mt-1.5 border-t border-line-soft/75 pt-1.5',
-          )}
+          className="mt-1.5 flex items-center gap-1"
         >
           <button
             type="button"

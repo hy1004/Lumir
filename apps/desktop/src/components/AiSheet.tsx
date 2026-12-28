@@ -10,6 +10,7 @@
  * - 强溯源问答：AI 阅读过的卡片全部透明列出，回答里的 `[[card:id]]` 渲染为可点跳转胶囊。
  */
 
+import { isModuleEnabled } from '@lumir/core/domain/modules';
 import {
   useCallback,
   useEffect,
@@ -3762,19 +3763,21 @@ export function AiSheet({ embedded = false, workbench = false, suppressTopbarSlo
           </span>
         ) : null}
       </button>
-      <button
-        type="button"
-        onClick={() =>
-          window.dispatchEvent(
-            new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, { detail: {} }),
-          )
-        }
-        title="AI 知识园丁：体检孤岛卡片、疑似重复、收集箱归库建议与主题 MOC"
-        className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-accent-700"
-      >
-        <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
-        <span>{t('体检', 'Audit')}</span>
-      </button>
+      {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
+        <button
+          type="button"
+          onClick={() =>
+            window.dispatchEvent(
+              new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, { detail: {} }),
+            )
+          }
+          title="AI 知识园丁：体检孤岛卡片、疑似重复、收集箱归库建议与主题 MOC"
+          className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-accent-700"
+        >
+          <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
+          <span>{t('体检', 'Audit')}</span>
+        </button>
+      ) : null}
       {messages.length > 0 ? (
         <button
           type="button"
@@ -4037,19 +4040,21 @@ export function AiSheet({ embedded = false, workbench = false, suppressTopbarSlo
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, { detail: {} }),
-                  )
-                }
-                title="AI 知识园丁：体检孤岛卡片、疑似重复、收集箱归库建议与主题 MOC"
-                className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-accent-700"
-              >
-                <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
-                <span>{t('体检', 'Audit')}</span>
-              </button>
+              {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, { detail: {} }),
+                    )
+                  }
+                  title="AI 知识园丁：体检孤岛卡片、疑似重复、收集箱归库建议与主题 MOC"
+                  className="press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-micro font-medium text-ink-500 hover:bg-paper-deep hover:text-accent-700"
+                >
+                  <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t('体检', 'Audit')}</span>
+                </button>
+              ) : null}
               {messages.length > 0 ? (
                 <button
                   type="button"

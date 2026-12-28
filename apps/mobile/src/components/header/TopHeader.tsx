@@ -15,6 +15,7 @@
  * - 画布：搜索 / 分享 / 重命名 / 视图互通 / 删除（原 ViewMenu 原样迁移）。
  */
 
+import { isModuleEnabled } from '@lumir/core/domain/modules';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp, useConciseMode } from '@/app/store';
@@ -203,8 +204,8 @@ export function TopHeader() {
   const viewTitle = inCanvas ? (view.currentView?.title ?? null) : null;
 
   return (
-    <header className="relative z-20 shrink-0 border-b border-line-soft/80 bg-paper/82 backdrop-blur-2xl saturate-150">
-      <div className="flex min-h-[50px] items-center gap-0.5 px-2.5 pb-1.5 pt-safe">
+    <header className="relative z-20 shrink-0 bg-paper">
+      <div className="flex min-h-[50px] items-center gap-0.5 px-3 pb-0.5 pt-safe">
         {inCanvas ? (
           <button
             type="button"
@@ -226,11 +227,8 @@ export function TopHeader() {
           data-vault-trigger="true"
           className="press flex h-10 min-w-0 max-w-[68%] items-center gap-1.5 rounded-xl px-2 text-left transition-colors hover:bg-black/[0.045]"
         >
-          <span className="shrink-0 text-body leading-none" aria-hidden="true">
-            {view.currentVault.icon}
-          </span>
           <span className="flex min-w-0 items-baseline gap-1">
-            <span className="truncate text-title font-semibold tracking-tight text-ink-900">{title}</span>
+            <span className="truncate text-[19px] font-semibold tracking-tight text-ink-900">{title}</span>
             {viewTitle ? (
               <>
                 <span className="shrink-0 text-ink-300" aria-hidden="true">
@@ -265,22 +263,24 @@ export function TopHeader() {
               </span>
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => actions.openAiSheet()}
-            aria-label="Lumir AI：记录、整理与问答"
-            aria-expanded={state.ui.aiSheetOpen}
-            title="Lumir AI（⌘J）"
-            data-ai-trigger="true"
-            className={cn(
-              'press inline-flex h-10 w-10 items-center justify-center rounded-xl transition-colors',
-              state.ui.aiSheetOpen
-                ? 'bg-accent-600 text-white'
-                : 'text-accent-600 hover:bg-accent-50 hover:text-accent-700',
-            )}
-          >
-            <Icon name="sparkles" className="h-[18px] w-[18px]" strokeWidth={1.9} />
-          </button>
+          {isModuleEnabled(state.db.prefs, 'toolbar_ai') ? (
+            <button
+              type="button"
+              onClick={() => actions.openAiSheet()}
+              aria-label="Lumir AI：记录、整理与问答"
+              aria-expanded={state.ui.aiSheetOpen}
+              title="Lumir AI（⌘J）"
+              data-ai-trigger="true"
+              className={cn(
+                'press inline-flex h-10 w-10 items-center justify-center rounded-xl transition-colors',
+                state.ui.aiSheetOpen
+                  ? 'bg-accent-600 text-white'
+                  : 'text-ink-500 hover:bg-paper-deep hover:text-ink-900',
+              )}
+            >
+              <Icon name="sparkles" className="h-[18px] w-[18px]" strokeWidth={1.9} />
+            </button>
+          ) : null}
           {!inCanvas ? (
             <IconButton label="搜索" onClick={actions.openSearch} className="h-10 w-10 rounded-xl">
               <Icon name="search" className="h-[18px] w-[18px]" />
@@ -348,52 +348,58 @@ function PageMenu() {
             label={t('今日日记', 'Daily note')}
             onClick={() => run(() => { actions.openDailyNote(); })}
           />
-          <MenuItem
-            icon="layers"
-            label={t('从模板新建', 'New from template')}
-            onClick={() =>
-              run(() =>
-                window.dispatchEvent(
-                  new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
-                    detail: {
-                      mode: 'create',
-                      libraryId: view.currentVaultId,
-                      folderId: view.currentFolderId,
-                    },
-                  }),
-                ),
-              )
-            }
-          />
-          <MenuItem
-            icon="globe"
-            label={t('网页剪藏', 'Web clipper')}
-            onClick={() =>
-              run(() =>
-                window.dispatchEvent(
-                  new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
-                    detail: {
-                      libraryId: view.currentVaultId,
-                      folderId: view.currentFolderId,
-                    },
-                  }),
-                ),
-              )
-            }
-          />
-          <MenuItem
-            icon="sparkles"
-            label={t('AI 知识园丁', 'AI Gardener')}
-            onClick={() =>
-              run(() =>
-                window.dispatchEvent(
-                  new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-                    detail: { libraryId: null },
-                  }),
-                ),
-              )
-            }
-          />
+          {isModuleEnabled(state.db.prefs, 'note_templates') ? (
+            <MenuItem
+              icon="layers"
+              label={t('从模板新建', 'New from template')}
+              onClick={() =>
+                run(() =>
+                  window.dispatchEvent(
+                    new CustomEvent<OpenNoteTemplatesDetail>(OPEN_NOTE_TEMPLATES_EVENT, {
+                      detail: {
+                        mode: 'create',
+                        libraryId: view.currentVaultId,
+                        folderId: view.currentFolderId,
+                      },
+                    }),
+                  ),
+                )
+              }
+            />
+          ) : null}
+          {isModuleEnabled(state.db.prefs, 'web_clipper') ? (
+            <MenuItem
+              icon="globe"
+              label={t('网页剪藏', 'Web clipper')}
+              onClick={() =>
+                run(() =>
+                  window.dispatchEvent(
+                    new CustomEvent<OpenWebClipperDetail>(OPEN_WEB_CLIPPER_EVENT, {
+                      detail: {
+                        libraryId: view.currentVaultId,
+                        folderId: view.currentFolderId,
+                      },
+                    }),
+                  ),
+                )
+              }
+            />
+          ) : null}
+          {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
+            <MenuItem
+              icon="sparkles"
+              label={t('AI 知识园丁', 'AI Gardener')}
+              onClick={() =>
+                run(() =>
+                  window.dispatchEvent(
+                    new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
+                      detail: { libraryId: null },
+                    }),
+                  ),
+                )
+              }
+            />
+          ) : null}
           <div className="my-1.5 h-px bg-line-soft" />
           <MenuLabel>{t('主库与输出', 'Library & export')}</MenuLabel>
           <MenuItem

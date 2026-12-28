@@ -38,7 +38,7 @@ import { RichText } from '@/components/editor/RichText';
 import { Icon, type IconName } from '@/components/Icon';
 import { renderMathPlainText } from '@/components/MathFormula';
 import { Chip, cn } from '@/components/ui';
-import { cleanPreviewText, docStats, plainTextWithMathFromDoc, safeImageSrc } from '@lumir/core/domain/richdoc';
+import { stripInlineTagsForPreview, cleanPreviewText, docStats, plainTextWithMathFromDoc, safeImageSrc } from '@lumir/core/domain/richdoc';
 import { truncatePreservingMath } from '@lumir/core/lib/math';
 import { selectCardLocations, selectCardTags, selectLibrary, selectViewCardItem } from '@lumir/core/domain/selectors';
 import {
@@ -109,17 +109,6 @@ export interface CardViewProps {
   inboxMode?: boolean;
   /** Lumir 2.0：键盘流逐条整理当前聚焦卡片 */
   triageFocused?: boolean;
-}
-
-/** 卡片预览时剔除正文行内 #标签（卡片底部已以可点击标签胶囊单独呈现，避免视觉重复；保留 #v1.1 等带小数点版本号）。 */
-function stripInlineTagsForPreview(text: string): string {
-  return text
-    .replace(
-      /(^|[\s\u3000])#[\p{L}\p{N}_-]+(?=$|[\s\u3000,，。!?！？;；:：、)\]}】]|\.(?![\p{L}\p{N}]))/gu,
-      '$1',
-    )
-    .replace(/\s{2,}/g, ' ')
-    .trim();
 }
 
 /** 紧凑态标题 + 摘要：标题取一句话标签，摘要清理 Markdown 表格竖线与语法噪音（保留 `$...$` 以便 KaTeX 渲染）。 */

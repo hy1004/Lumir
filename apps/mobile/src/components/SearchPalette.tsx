@@ -23,7 +23,7 @@ import { recentCards } from '@lumir/core/domain/ops';
 import { dayKeyOfTimestamp, formatReadableDate } from '@lumir/core/lib/date';
 import { modShortcut } from '@lumir/core/lib/platform';
 import { useI18n } from '@/i18n';
-import { isModuleEnabled } from '@lumir/core/domain/modules';
+import { isShortcutCommandVisible, isModuleEnabled } from '@lumir/core/domain/modules';
 import { cardLabel, isAiCard, type ViewType } from '@lumir/core/domain/types';
 
 function viewIcon(type: ViewType): IconName {
@@ -89,7 +89,7 @@ export function SearchPalette() {
   };
 
   const commands: QuickCommand[] = useMemo(
-    () => [
+    () => ([
       {
         id: 'cmd-daily-note',
         label: t('打开 / 创建今日日记', 'Open Today’s Daily Note'),
@@ -268,7 +268,7 @@ export function SearchPalette() {
             },
           ]
         : []),
-    ],
+    ] satisfies QuickCommand[]).filter(command => isShortcutCommandVisible(db.prefs, command.id)),
     [actions, state.ui.desktopSidebarOpen, db.prefs, t, view.currentVaultId, view.currentFolderId],
   );
 

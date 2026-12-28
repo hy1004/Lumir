@@ -98,9 +98,6 @@ export function MePage() {
       <header className="mx-auto flex w-full max-w-2xl shrink-0 items-center justify-between gap-3 px-4 pb-1 pt-safe">
         <div className="min-w-0">
           <h1 className="text-display font-semibold tracking-tight text-ink-900">{t('我的', 'Me')}</h1>
-          <p data-explain="" className="mt-0.5 truncate text-micro text-ink-400">
-            {t('每日复盘', 'Daily review')}
-          </p>
         </div>
         <IconButton label={t('设置', 'Settings')} onClick={actions.openSettings} className="-mr-1 h-10 w-10 rounded-xl">
           <Icon name="settings" className="h-[19px] w-[19px]" />
@@ -115,7 +112,7 @@ export function MePage() {
         <div className="mx-auto max-w-2xl">
           {/* 主视觉：统计 + 热力图。可在「设置 → 扩展模块」关闭。 */}
           {showDailyReview ? (
-            <section aria-label={t('记录统计', 'Activity')} className="rounded-2xl border border-line-soft/90 bg-surface p-5 shadow-card">
+            <section aria-label={t('记录统计', 'Activity')} className="rounded-xl border border-line-soft bg-surface p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-micro font-medium tracking-wide text-ink-400">{t('今日已记', 'Today')}</p>
@@ -195,14 +192,14 @@ export function MePage() {
             <p className="mb-1.5 px-1.5 text-micro font-semibold tracking-wide text-ink-400">
               {t('工具与数据', 'Tools & data')}
             </p>
-            <div className="divide-y divide-line-soft overflow-hidden rounded-2xl border border-line-soft/90 bg-surface shadow-hairline">
+            <div className="divide-y divide-line-soft overflow-hidden rounded-xl border border-line-soft bg-surface">
               {atlasEnabled ? (
                 <button
                   type="button"
                   onClick={() => actions.openAtlas()}
                   className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
                 >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-jade-50 text-jade-700">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
                     <Icon name="map" className="h-[17px] w-[17px]" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -221,7 +218,7 @@ export function MePage() {
                   onClick={() => actions.openTasksHub()}
                   className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
                 >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent-50 text-accent-600">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
                     <Icon name="todo" className="h-[17px] w-[17px]" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -240,7 +237,7 @@ export function MePage() {
                   onClick={() => actions.openCalendar()}
                   className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
                 >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-700">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
                     <Icon name="calendar" className="h-[17px] w-[17px]" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -259,7 +256,7 @@ export function MePage() {
                   onClick={() => actions.openFlashcards()}
                   className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
                 >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-50 text-rose-600">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
                     <Icon name="flip" className="h-[17px] w-[17px]" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -277,28 +274,30 @@ export function MePage() {
                 </button>
               ) : null}
 
-              <button
-                type="button"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
-                      detail: { libraryId: null },
-                    }),
-                  )
-                }
-                className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
-              >
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent-50 text-accent-600">
-                  <Icon name="sparkles" className="h-[17px] w-[17px]" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-body font-medium text-ink-800">{t('AI 知识园丁', 'AI Gardener')}</span>
-                  <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
-                    {t('知识库体检：孤岛、重复、收集箱与主题聚类', 'Health check: orphans, duplicates & clusters')}
+              {isModuleEnabled(state.db.prefs, 'ai_gardener') ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent<OpenAiGardenerDetail>(OPEN_AI_GARDENER_EVENT, {
+                        detail: { libraryId: null },
+                      }),
+                    )
+                  }
+                  className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
+                >
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
+                    <Icon name="sparkles" className="h-[17px] w-[17px]" />
                   </span>
-                </span>
-                <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
-              </button>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-body font-medium text-ink-800">{t('AI 知识园丁', 'AI Gardener')}</span>
+                    <span data-explain="" className="mt-0.5 block truncate text-micro text-ink-400">
+                      {t('知识库体检：孤岛、重复、收集箱与主题聚类', 'Health check: orphans, duplicates & clusters')}
+                    </span>
+                  </span>
+                  <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-300" />
+                </button>
+              ) : null}
 
               {graphEnabled ? (
                 <button
@@ -306,7 +305,7 @@ export function MePage() {
                   onClick={actions.openGraph}
                   className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
                 >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent-50 text-accent-600">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
                     <Icon name="graph" className="h-[17px] w-[17px]" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -325,7 +324,7 @@ export function MePage() {
                   onClick={actions.openCustomStudio}
                   className="press flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper-deep/50"
                 >
-                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-jade-50 text-jade-700">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-ink-500">
                     <Icon name="puzzle" className="h-[17px] w-[17px]" />
                   </span>
                   <span className="min-w-0 flex-1">
